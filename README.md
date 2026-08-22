@@ -250,6 +250,8 @@ keeps the link silent for a bridge that does not want it.
 | `No Pico found` | Not enumerated as USB serial — check the cable carries data, and that MicroPython is flashed |
 | No `Pico Waterloop` sensor in HWiNFO | It was already running when the sensor was created. Restart HWiNFO, then FanControl |
 | The coolant sensor exists but never changes | The bridge is running without `--coolant-sensor`. Check the Run key, or re-run `--install --coolant-sensor` |
+| HWiNFO dies at startup while the bridge is running | A bridge older than this one holds HWiNFO's shared memory open, so a restarting HWiNFO reuses a block too small for its sensor list. Update the bridge |
+| The coolant sensor exists but never changes | The bridge is running without `--coolant-sensor`. Check the Run key, or re-run `--install --coolant-sensor` |
 | Coolant sensor stuck at 60 °C | That is the failsafe: the bridge is running but has had no reading for 30 seconds |
 | `the Pico is not answering ?W` | Firmware older than the question. `--deploy` this build's |
 
@@ -282,6 +284,14 @@ shared memory directly because HWiNFO exposes a raw layout rather than an API. T
 is *packed*, not MSVC-aligned as the published headers suggest, so it strides by the
 element sizes the header reports and decodes only the fixed prefix. Verified against
 shared memory version 2 revision 1.
+
+It is mapped for the length of a read and no longer, which is not merely tidy. HWiNFO's
+section is *named*, so one left open outlives the HWiNFO that created it — and a
+restarting HWiNFO gets that same section back from `CreateFileMapping` whatever size it
+asked for, then writes a sensor list that need not still fit. Holding the mapping across
+an HWiNFO restart is therefore a way to crash HWiNFO rather than merely a way to read
+stale data, and publishing a custom sensor is exactly what makes the list outgrow a block
+sized before it existed.
 
 Sensors resolve to table indices once and are rechecked each round: HWiNFO renumbers when
 it rescans or a GPU wakes, and a stale index does not fail — it silently reports another

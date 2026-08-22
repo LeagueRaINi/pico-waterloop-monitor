@@ -9,8 +9,7 @@ use crate::serial;
 use hwinfo::{Reading, ReadingKind, SharedMem};
 use std::time::{Duration, Instant};
 
-/// How long HWiNFO's poll counter may stand still before we assume the
-/// instance behind it is gone and go looking for a new one.
+/// How long HWiNFO's poll counter may stand still before saying so.
 ///
 /// Time, not iterations: HWiNFO polls its sensors about every two seconds
 /// whatever `--interval` we sample at, so counting rounds of the loop would
@@ -403,9 +402,15 @@ fn open_hwinfo(config: &Config, sink: &dyn Sink, status: &mut Status, control: &
     loop {
         match SharedMem::open() {
             Ok(shm) => {
-                status.hwinfo_ok = true;
-                status.problem = None;
-                sink.status(status);
+                // Only on the way back from an outage. This runs every round,
+                // and `problem` may be describing the serial port rather than
+                // HWiNFO — clearing that here would report a healthy link to a
+                // Pico that is not plugged in.
+                if !status.hwinfo_ok {
+                    status.hwinfo_ok = true;
+                    status.problem = None;
+                    sink.status(status);
+                }
                 return Opened::Ready(shm);
             }
             Err(err) => {
@@ -472,12 +477,6 @@ pub fn run(config: &Config, sink: &dyn Sink, control: &Control) -> Result<(), St
         _ => None,
     };
 
-    let mut shm = match open_hwinfo(config, sink, &mut status, control) {
-        Opened::Ready(shm) => shm,
-        Opened::Gone => return Err(status.problem.unwrap_or_default()),
-        Opened::Shutdown => return Ok(()),
-    };
-
     let mut port: Option<serial::Port> = None;
     let mut port_error_shown = false;
 
@@ -491,6 +490,7 @@ pub fn run(config: &Config, sink: &dyn Sink, control: &Control) -> Result<(), St
 
     let mut last_poll_time = 0i64;
     let mut last_poll_change = Instant::now();
+    let mut stalled = false;
 
     let interval = Duration::from_millis(u64::from(config.interval_ms.max(1)));
     let mut next_sample = Instant::now();
@@ -542,6 +542,32 @@ pub fn run(config: &Config, sink: &dyn Sink, control: &Control) -> Result<(), St
             }
         }
 
+        // Opened for this round and dropped at the end of it, rather than
+        // held for the life of the process.
+        //
+        // A mapping kept open is a section HWiNFO cannot replace. Its block is
+        // named — `Global\HWiNFO_SENS_SM2` — and a named section that still
+        // has a handle on it outlives the process that made it, so a restarting
+        // HWiNFO gets that same object back from `CreateFileMapping` no matter
+        // what size it asked for. It then writes a sensor list that need not
+        // still fit, off the end of the view, and dies with an access
+        // violation. Adding a custom sensor is exactly what makes the list
+        // outgrow the block, so this was reliably fatal to the HWiNFO restart
+        // that publishing coolant asks for in the first place.
+        //
+        // Ours is the handle most likely to be the last one, since a reader
+        // that polls — FanControl's HWiNFO plugin, say — is not holding the
+        // section between polls either. So do the same: hold it for the read
+        // and no longer.
+        //
+        // Before the port is claimed below, so that waiting for HWiNFO to come
+        // back does not also keep the updater away from the Pico.
+        let block = match open_hwinfo(config, sink, &mut status, control) {
+            Opened::Ready(block) => block,
+            Opened::Gone => return Err(status.problem.clone().unwrap_or_default()),
+            Opened::Shutdown => return Ok(()),
+        };
+
         // Claim the port *before* going anywhere near it, not after opening it.
         // Otherwise a pause arriving between the check above and the open below
         // would see "idle" and hand the port to the updater while this loop was
@@ -550,9 +576,7 @@ pub fn run(config: &Config, sink: &dyn Sink, control: &Control) -> Result<(), St
             control.set_idle(false);
         }
 
-        // Detect an HWiNFO restart: the block either goes invalid or freezes,
-        // because a fresh instance publishes a brand new section.
-        let readings = match shm.read_all() {
+        let readings = match block.read_all() {
             Ok(r) => r,
             Err(err) => {
                 sink.error(&format!("{err}; reconnecting to HWiNFO..."));
@@ -563,32 +587,28 @@ pub fn run(config: &Config, sink: &dyn Sink, control: &Control) -> Result<(), St
                 if !control.sleep(2000) {
                     return Ok(());
                 }
-                match open_hwinfo(config, sink, &mut status, control) {
-                    Opened::Ready(fresh) => shm = fresh,
-                    Opened::Gone => return Err(status.problem.unwrap_or_default()),
-                    Opened::Shutdown => return Ok(()),
-                }
                 last_poll_change = Instant::now();
                 continue;
             }
         };
 
-        let poll_time = shm.poll_time();
+        let poll_time = block.poll_time();
+        // Everything below is either slow or talks to the Pico. None of it
+        // needs the block, and all of it is time spent pinning a section
+        // HWiNFO may be trying to replace.
+        drop(block);
+
         if poll_time != last_poll_time {
             last_poll_time = poll_time;
             last_poll_change = Instant::now();
-        } else if last_poll_change.elapsed() > HWINFO_STALL {
-            sink.error("HWiNFO stopped updating; reopening shared memory");
-            match open_hwinfo(config, sink, &mut status, control) {
-                Opened::Ready(fresh) => shm = fresh,
-                // Losing the block entirely is the caller's problem; a frozen
-                // one we can keep staring at in case it comes back.
-                Opened::Gone => {}
-                Opened::Shutdown => return Ok(()),
-            }
-            last_poll_change = Instant::now();
+            stalled = false;
+        } else if !stalled && last_poll_change.elapsed() > HWINFO_STALL {
+            // Nothing to reopen: the next round opens a fresh block anyway.
+            // This is only worth saying because readings that never change are
+            // otherwise indistinguishable from a machine sitting idle.
+            sink.error("HWiNFO has stopped updating its sensors");
+            stalled = true;
             resolved = false;
-            continue;
         }
         status.hwinfo_ok = true;
 

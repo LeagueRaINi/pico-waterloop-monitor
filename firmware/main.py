@@ -122,10 +122,16 @@ LABEL_X, LABEL_Y   = 10, 48     # static "COOLANT" caption
 PC_X, PC_Y         = 112, 6
 PC_BUF_W           = 200
 PC_BUF_H           = 58
-PC_COL_VALUE       = 66         # temperature / pump, clear of the 4-char "PUMP"
+PC_COL_VALUE       = 66         # temperature
 PC_COL_VALUE_UNIT  = 131
 PC_COL_WATTS       = 143
 PC_COL_WATTS_UNIT  = 192
+# The pump row has no watts, so its reading is right-aligned on the same edge
+# the watts unit gives the two rows above instead of sharing the temperature
+# column: a 4-digit RPM starting there would leave 2px between it and the
+# 4-character "PUMP", which reads as one word.
+PC_COL_PUMP        = 110
+PC_COL_PUMP_UNIT   = 176
 PC_UNIT_DY         = 4          # centres the 8px unit against the 16px value
 PC_ROW_Y           = (0, 21, 42)
 PUMP_MIN_RPM       = 300        # below this the pump is considered stalled
@@ -818,15 +824,16 @@ NO_VALUE_4 = "  --"
 
 
 def _pc_row(label, y, label_color, value_text, value_color, value_unit=None,
-            watt_text=None, watt_color=None):
+            watt_text=None, watt_color=None,
+            value_x=PC_COL_VALUE, unit_x=PC_COL_VALUE_UNIT):
     # The CPU and GPU labels carry the series colour - that is what identifies
     # the traces on the graphs below, so neither graph needs a legend.
     _buf_text(pc_buf, font_med, label, 0, y, label_color, BG,
               PC_BUF_W, PC_BUF_H)
-    _buf_text(pc_buf, font_med, value_text, PC_COL_VALUE, y, value_color, BG,
+    _buf_text(pc_buf, font_med, value_text, value_x, y, value_color, BG,
               PC_BUF_W, PC_BUF_H)
     if value_unit is not None:
-        _buf_text(pc_buf, font_small, value_unit, PC_COL_VALUE_UNIT,
+        _buf_text(pc_buf, font_small, value_unit, unit_x,
                   y + PC_UNIT_DY, value_color, BG, PC_BUF_W, PC_BUF_H)
     if watt_text is not None:
         _buf_text(pc_buf, font_med, watt_text, PC_COL_WATTS, y, watt_color, BG,
@@ -868,9 +875,11 @@ def draw_pc_panel():
         # A stalled pump is the one failure that actually matters here, so it
         # gets the alarm colour rather than blending in.
         _pc_row("PUMP", PC_ROW_Y[2], PUMP_COL, "{:4d}".format(rpm),
-                CRIT if rpm < PUMP_MIN_RPM else TEXT_BRIGHT, "RPM")
+                CRIT if rpm < PUMP_MIN_RPM else TEXT_BRIGHT, "RPM",
+                value_x=PC_COL_PUMP, unit_x=PC_COL_PUMP_UNIT)
     else:
-        _pc_row("PUMP", PC_ROW_Y[2], STALE, NO_VALUE_4, STALE, "RPM")
+        _pc_row("PUMP", PC_ROW_Y[2], STALE, NO_VALUE_4, STALE, "RPM",
+                value_x=PC_COL_PUMP, unit_x=PC_COL_PUMP_UNIT)
     return True
 
 # =========================================================

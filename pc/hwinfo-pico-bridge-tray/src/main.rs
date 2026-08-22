@@ -10,6 +10,12 @@ use hwinfo_pico_bridge_core::cli::SensorArgs;
 use hwinfo_pico_bridge_core::control::Control;
 use hwinfo_pico_bridge_core::{pico, tray, BRIDGE_VERSION};
 use std::sync::Arc;
+use std::time::Duration;
+
+/// How long Exit waits for the sampling loop to finish what it is doing. It
+/// is bounded by one serial write, and the alternative to waiting is leaving
+/// the port held and a stale temperature in front of a fan curve.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
 
 const AFTER_HELP: &str = "\
 To start it automatically at login, use the console binary:
@@ -141,6 +147,11 @@ fn main() {
         }
     }
     control.shutdown();
+    // Let the loop unwind rather than exiting out from under it. On its way
+    // out it releases the serial port and leaves the coolant sensor holding
+    // the failsafe rather than a reading that stopped being true — and it
+    // reports itself idle only once both are done.
+    control.wait_idle(SHUTDOWN_GRACE);
 }
 
 #[cfg(test)]

@@ -12,7 +12,7 @@ use serialport::{
     DataBits, FlowControl, Parity, SerialPort, SerialPortInfo, SerialPortType, StopBits,
 };
 use std::io::{self, Read};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Raspberry Pi Trading / Raspberry Pi Ltd. RP2040 and RP2350 both use this.
 const PICO_VID: u16 = 0x2E8A;
@@ -23,6 +23,14 @@ const MICROPYTHON_PID: u16 = 0x0005;
 /// Writes are small and the Pico drains them promptly; this only exists so a
 /// device that has stopped reading cannot wedge the loop forever.
 const WRITE_TIMEOUT: Duration = Duration::from_millis(1000);
+
+/// How long a single read inside `ask` may block. Short, because finding
+/// nothing there yet is the normal case and the answer arrives in pieces.
+const REPLY_POLL: Duration = Duration::from_millis(20);
+
+/// A device that is not answering the question we asked is answering some
+/// other one, or is at a REPL echoing. Either way, stop reading it.
+const REPLY_LIMIT: usize = 4096;
 
 pub struct PicoPort {
     pub name: String,
@@ -232,11 +240,95 @@ impl Port {
     pub fn discard_input(&mut self) {
         let _ = self.inner.clear(serialport::ClearBuffer::Input);
     }
+
+    /// How long a single read or write may block.
+    ///
+    /// The sampling loop wants a generous write and a very short read: a write
+    /// that blocks means the device has stopped draining its USB buffer, which
+    /// is worth waiting out, while a read that finds nothing is the ordinary
+    /// case and must not cost the loop a second every round.
+    fn set_timeout(&mut self, timeout: Duration) {
+        let _ = self.inner.set_timeout(timeout);
+    }
+
+    /// Put a question to the running firmware and wait up to `window` for the
+    /// line it answers with, which is returned without its `tag`.
+    ///
+    /// `Ok(None)` means it did not answer: firmware too old to know the
+    /// question does not reply at all, and neither does a Pico sitting at a
+    /// REPL, so a caller asking every round needs that to be cheap and not an
+    /// error. A genuine `Err` is the port itself failing.
+    pub fn ask(
+        &mut self,
+        question: &str,
+        tag: &str,
+        window: Duration,
+    ) -> Result<Option<String>, Error> {
+        self.discard_input();
+        self.write_line(question)?;
+        // Only the waiting is done on the short timeout, so a stalled write is
+        // still given its full second above.
+        self.set_timeout(REPLY_POLL);
+        let answer = self.listen(tag, window);
+        self.set_timeout(WRITE_TIMEOUT);
+        answer
+    }
+
+    fn listen(&mut self, tag: &str, window: Duration) -> Result<Option<String>, Error> {
+        let deadline = Instant::now() + window;
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 256];
+        loop {
+            let read = self.read_some(&mut chunk)?;
+            buf.extend_from_slice(&chunk[..read]);
+            if let Some(answer) = answer(&buf, tag) {
+                return Ok(Some(answer));
+            }
+            if buf.len() > REPLY_LIMIT || Instant::now() >= deadline {
+                return Ok(None);
+            }
+        }
+    }
+}
+
+/// The tagged line, if the device has finished sending one.
+///
+/// Only lines with a terminator count. A read can land mid-number, and half of
+/// `W,34.5` is `W,34.` — which parses perfectly well as a colder loop than the
+/// one actually in front of us.
+fn answer(buf: &[u8], tag: &str) -> Option<String> {
+    let text = String::from_utf8_lossy(buf);
+    let complete = &text[..text.rfind(['\n', '\r'])?];
+    complete
+        .lines()
+        .find_map(|line| line.trim().strip_prefix(tag))
+        .map(str::to_string)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_answer_is_only_an_answer_once_the_line_is_complete() {
+        // USB CDC hands over whatever has arrived, which is regularly half a
+        // line. Reading "W,34." as a temperature would tell a fan curve the
+        // loop is ten degrees cooler than it is.
+        assert_eq!(answer(b"W,34.", "W,"), None);
+        assert_eq!(answer(b"W,34.5", "W,"), None);
+        assert_eq!(answer(b"W,34.5\n", "W,").as_deref(), Some("34.5"));
+        assert_eq!(answer(b"W,34.5\r\n", "W,").as_deref(), Some("34.5"));
+    }
+
+    #[test]
+    fn an_answer_to_something_else_is_not_one_to_this() {
+        // Both questions go down the same port, and MicroPython will happily
+        // echo a tracebook at us if main.py has fallen over.
+        assert_eq!(answer(b"M,abc123\n", "W,"), None);
+        assert_eq!(answer(b"Traceback (most recent call last):\n", "W,"), None);
+        // Whatever came before it does not hide the line that is wanted.
+        assert_eq!(answer(b"M,abc\nW,31.0\n", "W,").as_deref(), Some("31.0"));
+    }
 
     fn no_device(description: &str) -> serialport::Error {
         serialport::Error::new(serialport::ErrorKind::NoDevice, description)

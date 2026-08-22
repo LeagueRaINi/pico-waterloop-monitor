@@ -5,6 +5,7 @@
 //! side keeping its own copy of the list.
 
 use crate::bridge::Config;
+use crate::coolant;
 use clap::Args;
 
 /// Seconds between updates when `--interval` is not given.
@@ -49,6 +50,31 @@ pub struct SensorArgs {
     /// Write to --port even if it is not a Raspberry Pi device
     #[arg(long)]
     pub force: bool,
+
+    /// Publish the Pico's coolant reading to HWiNFO as a custom sensor, for
+    /// FanControl and anything else that reads HWiNFO
+    #[arg(long)]
+    pub coolant_sensor: bool,
+
+    /// Coolant temperature to publish if the reading is lost [default: 60]
+    #[arg(long, value_name = "C", value_parser = failsafe_celsius)]
+    pub coolant_failsafe: Option<f64>,
+
+    /// Leave the last reading published instead, if it is lost
+    #[arg(long, conflicts_with = "coolant_failsafe")]
+    pub no_coolant_failsafe: bool,
+}
+
+/// Whatever is published while the Pico is unreachable is what a fan curve
+/// acts on, so it has to be a temperature. The judgement of which one is the
+/// caller's: a low figure idles the radiators, which is the whole thing this
+/// exists to avoid, but `--no-coolant-failsafe` says that outright.
+fn failsafe_celsius(text: &str) -> Result<f64, String> {
+    let celsius: f64 = text.parse().map_err(|_| "not a number".to_string())?;
+    if !(-50.0..=150.0).contains(&celsius) {
+        return Err("must be between -50 and 150 degrees".to_string());
+    }
+    Ok(celsius)
 }
 
 /// clap prefixes this with "invalid value '<x>' for '--interval <SECS>'", so it
@@ -77,6 +103,9 @@ impl SensorArgs {
             gpu_power: self.gpu_power.clone(),
             interval_ms: (self.interval.unwrap_or(DEFAULT_INTERVAL) * 1000.0) as u32,
             force: self.force,
+            coolant: self.coolant_sensor,
+            coolant_failsafe: (!self.no_coolant_failsafe)
+                .then(|| self.coolant_failsafe.unwrap_or(coolant::DEFAULT_FAILSAFE)),
             ..Default::default()
         }
     }
@@ -108,6 +137,16 @@ impl SensorArgs {
         }
         if self.force {
             flags.push("--force".to_string());
+        }
+        if self.coolant_sensor {
+            flags.push("--coolant-sensor".to_string());
+        }
+        if let Some(celsius) = self.coolant_failsafe {
+            flags.push("--coolant-failsafe".to_string());
+            flags.push(celsius.to_string());
+        }
+        if self.no_coolant_failsafe {
+            flags.push("--no-coolant-failsafe".to_string());
         }
         flags
     }
@@ -145,6 +184,9 @@ mod tests {
             "--interval",
             "2.5",
             "--force",
+            "--coolant-sensor",
+            "--coolant-failsafe",
+            "55",
         ]);
 
         let flags = original.to_flags();
@@ -155,6 +197,32 @@ mod tests {
         assert_eq!(again.gpu_power.as_deref(), Some("Total Board Power (TBP)"));
         assert_eq!(again.interval, Some(2.5));
         assert!(again.force);
+        assert!(again.coolant_sensor);
+        assert_eq!(again.config().coolant_failsafe, Some(55.0));
+    }
+
+    #[test]
+    fn the_failsafe_is_a_temperature_unless_it_is_turned_off() {
+        // What gets published while the Pico is unreachable drives real fans.
+        for bad in ["", "warm", "200", "-60"] {
+            assert!(
+                Harness::try_parse_from(["hwinfo-pico-bridge", "--coolant-failsafe", bad]).is_err(),
+                "--coolant-failsafe {bad:?} should be rejected"
+            );
+        }
+        assert_eq!(parse(&[]).config().coolant_failsafe, Some(60.0));
+        assert_eq!(
+            parse(&["--no-coolant-failsafe"]).config().coolant_failsafe,
+            None
+        );
+        // Saying both would be saying two different things.
+        assert!(Harness::try_parse_from([
+            "hwinfo-pico-bridge",
+            "--coolant-failsafe",
+            "50",
+            "--no-coolant-failsafe",
+        ])
+        .is_err());
     }
 
     #[test]

@@ -2,7 +2,9 @@
 
 A Raspberry Pi Pico with a Waveshare Pico LCD 2 (320×240, ST7789) showing custom-loop
 coolant temperature from an NTC thermistor, alongside CPU and GPU hotspot temperatures,
-power and pump RPM pulled from HWiNFO on the PC.
+power and pump RPM pulled from HWiNFO on the PC. The coolant reading can go back the
+other way too, as an HWiNFO custom sensor, so Windows can run the radiator fans off the
+water rather than off silicon — see [Coolant temperature on the PC](#coolant-temperature-on-the-pc).
 
 ![Rendered preview of the display: coolant temperature, CPU/GPU/pump readout, a
 dual-scale temperature graph and a power graph](docs/preview.png)
@@ -119,6 +121,63 @@ Hover for live readings. Right-click for:
 > Windows 11 hides new tray icons in the overflow (`^`) area. To pin it: Settings →
 > Personalization → Taskbar → Other system tray icons.
 
+## Coolant temperature on the PC
+
+The thermistor is on the Pico, so nothing on the PC can see the water. That is a shame,
+because it is the number worth driving radiator fans from: silicon temperature is
+downstream of the coolant and jumps around with load, while the water is what says
+whether the radiators are keeping up.
+
+`--coolant-sensor` asks the Pico for its reading each round and publishes it as an
+HWiNFO **custom sensor**, which puts it in front of everything that already reads
+HWiNFO — FanControl's HWiNFO plugin included.
+
+```powershell
+hwinfo-pico-bridge.exe --coolant-sensor
+```
+
+It shows up as **Pico Waterloop: Coolant**, and lives at
+`HKCU\Software\HWiNFO64\Sensors\Custom\Pico Waterloop\Temp0`. The value published is
+the smoothed one on the display, not a raw sample, which is what a fan curve wants.
+
+Two one-time steps, because neither program looks twice:
+
+1. **Restart HWiNFO.** It enumerates custom sensors when its own sensors start and never
+   again, so a sensor created while it was running is not there yet.
+2. **Restart FanControl**, which likewise reads HWiNFO's sensor list at startup. Then
+   add a fan curve on `Coolant`.
+
+After that it updates once a second and neither needs restarting again. The registry
+keys are deliberately *not* removed on exit, for the same reason: with nothing there,
+HWiNFO would find nothing to enumerate at the next boot.
+
+The Pico has to be running firmware that knows the question — `--deploy` this build's if
+it is not. An older one simply never answers, and the bridge says so once and stops
+asking.
+
+To have it run this way at login, register it alongside the other options:
+
+```powershell
+hwinfo-pico-bridge.exe --install --coolant-sensor
+```
+
+### When the reading goes away
+
+A fan curve cannot tell a frozen number from a steady one. Left publishing the last
+reading after the Pico stopped answering, an unplugged cable mid-game would look exactly
+like a loop that had settled — and the fans would idle while the water climbed.
+
+So after 30 seconds without a reading the sensor publishes **60 °C** instead: above
+anything a working loop reaches, so any curve built on real coolant temperatures runs
+the fans up, and loud enough to be noticed. The same value is left behind when the
+bridge exits. `--coolant-failsafe <C>` picks a different one, and
+`--no-coolant-failsafe` leaves the last real reading standing instead.
+
+Short gaps are not losses: a pause — the tray handing the port to the updater — does not
+count at all, and neither does the occasional round the Pico spends drawing rather than
+answering. A bridge killed outright, from Task Manager or with Ctrl-C, gets no chance to
+write anything and leaves whatever was last published.
+
 ## Commands
 
 The console binary does the lot and `-h` lists it all; the tray one takes the sensor
@@ -129,6 +188,8 @@ options only.
 | `--list` | Every temperature, fan and power sensor HWiNFO exposes |
 | `--cpu` `--gpu` `--pump` `--cpu-power` `--gpu-power` | Override a sensor by label |
 | `--port COMn` `--interval <secs>` `--dry-run` `--force` | |
+| `--coolant-sensor` | Publish the Pico's coolant reading to HWiNFO as a custom sensor |
+| `--coolant-failsafe <C>` `--no-coolant-failsafe` | What that sensor says when the reading is lost |
 | `--install` `--uninstall` `--status` | Start-at-login registration |
 | `-V` | Which build this is |
 | `--deploy` `--deploy-list` `--deploy-reset` | Firmware on the device |
@@ -177,11 +238,15 @@ than inventing values.
 T,<cpu>,<gpu>,<pump>,<cpuW>,<gpuW>\n     e.g.  T,64.5,71.0,1532,142,318
 ```
 
-The updater asks one question over the same link, so that an update with nothing to send
-does not have to stop the display to discover that:
+Two questions go the other way, on the same link. The updater asks the first, so that an
+update with nothing to send does not have to stop the display to discover that; the
+second is how the coolant reading reaches Windows, since the thermistor is on the device
+and nothing on the PC can see it. Asking, rather than having the Pico volunteer it,
+keeps the link silent for a bridge that does not want it.
 
 ```
 ?M   ->   M,<sha256 of the deploy record>      or   M,-
+?W   ->   W,<coolant celsius>                  or   W,-
 ```
 
 ## Troubleshooting
@@ -194,6 +259,12 @@ does not have to stop the display to discover that:
 | A deploy says "already up to date" but the display is wrong | The record disagrees. `--verify` rechecks it; `--all` skips it |
 | No tray icon after login | Probably in the overflow area. Confirm with `--status` |
 | `No Pico found` | Not enumerated as USB serial — check the cable carries data, and that MicroPython is flashed |
+| No `Pico Waterloop` sensor in HWiNFO | It was already running when the sensor was created. Restart HWiNFO, then FanControl |
+| The coolant sensor exists but never changes | The bridge is running without `--coolant-sensor`. Check the Run key, or re-run `--install --coolant-sensor` |
+| HWiNFO dies at startup while the bridge is running | A bridge older than this one holds HWiNFO's shared memory open, so a restarting HWiNFO reuses a block too small for its sensor list. Update the bridge |
+| The coolant sensor exists but never changes | The bridge is running without `--coolant-sensor`. Check the Run key, or re-run `--install --coolant-sensor` |
+| Coolant sensor stuck at 60 °C | That is the failsafe: the bridge is running but has had no reading for 30 seconds |
+| `the Pico is not answering ?W` | Firmware older than the question. `--deploy` this build's |
 
 A port is only written to if enumeration reports it as USB vendor ID `2E8A`, so a wrong
 `--port` cannot spray text at whatever else owns it. `--force` overrides.
@@ -224,6 +295,14 @@ shared memory directly because HWiNFO exposes a raw layout rather than an API. T
 is *packed*, not MSVC-aligned as the published headers suggest, so it strides by the
 element sizes the header reports and decodes only the fixed prefix. Verified against
 shared memory version 2 revision 1.
+
+It is mapped for the length of a read and no longer, which is not merely tidy. HWiNFO's
+section is *named*, so one left open outlives the HWiNFO that created it — and a
+restarting HWiNFO gets that same section back from `CreateFileMapping` whatever size it
+asked for, then writes a sensor list that need not still fit. Holding the mapping across
+an HWiNFO restart is therefore a way to crash HWiNFO rather than merely a way to read
+stale data, and publishing a custom sensor is exactly what makes the list outgrow a block
+sized before it existed.
 
 Sensors resolve to table indices once and are rechecked each round: HWiNFO renumbers when
 it rescans or a GPU wakes, and a stale index does not fail — it silently reports another

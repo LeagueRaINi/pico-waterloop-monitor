@@ -12,6 +12,7 @@ pub mod autostart;
 pub mod bridge;
 pub mod cli;
 pub mod control;
+pub mod coolant;
 pub mod pico;
 pub mod serial;
 pub mod tray;

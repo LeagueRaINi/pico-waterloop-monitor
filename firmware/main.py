@@ -452,6 +452,12 @@ def resistance_to_celsius(r):
 def read_temperature():
     return resistance_to_celsius(read_ntc_resistance())
 
+
+# The last smoothed reading, exactly the number on the display. Module level
+# because the PC asks for it - see ?W below - and what a fan curve wants is
+# the smoothed figure, not a raw sample that jitters by a tenth either way.
+coolant_c = None
+
 # =========================================================
 # PC LINK
 #
@@ -473,6 +479,14 @@ def read_temperature():
 # soft reset would empty them.
 #
 #     ?M      ->   M,<sha256 of the deploy record>   or   M,-
+#
+# The bridge asks the other one every round, so that Windows can have the
+# water temperature the thermistor is measuring - nothing else on the PC can
+# see it - and drive the radiator fans off the loop rather than off silicon.
+# Asking, rather than sending it unprompted, keeps the link silent for a
+# bridge too old to want it, and keeps this out of the updater's replies.
+#
+#     ?W      ->   W,<celsius>                        or   W,-
 # =========================================================
 DEPLOY_RECORD = "/.pico-deploy"
 
@@ -533,11 +547,19 @@ def _hash_deploy_record():
 
 def _handle_query(line):
     """
-    Answer the updater.  Computed once and kept: the record can only change
-    via the REPL, and reaching the REPL stops this script anyway.
+    Answer a question from the PC.
+
+    The deploy id is computed once and kept: the record can only change via
+    the REPL, and reaching the REPL stops this script anyway.  Neither answer
+    counts as PC data, so neither wakes the panel or feeds the graphs.
     """
     global _deploy_id
-    if line[1:2].upper() != "M":
+    question = line[1:2].upper()
+    if question == "W":
+        sys.stdout.write(
+            "W," + ("-" if coolant_c is None else "%.1f" % coolant_c) + "\n")
+        return
+    if question != "M":
         return
     if _deploy_id is None:
         _deploy_id = _hash_deploy_record()
@@ -1251,7 +1273,7 @@ def _pop_live():
 # MAIN
 # =========================================================
 def main():
-    global _idle_ms
+    global _idle_ms, coolant_c
 
     draw_static_screen()
 
@@ -1277,6 +1299,7 @@ def main():
         temp = read_temperature()
         if temp is not None:
             shown = temp if shown is None else shown + EMA_ALPHA * (temp - shown)
+            coolant_c = shown
             accumulate(temp)
 
             if not _standby and draw_temperature(shown):

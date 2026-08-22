@@ -4,18 +4,31 @@
 //! stops the loop goes through `Control`.
 
 use crate::control::Control;
+use crate::coolant;
 use crate::serial;
 use hwinfo::{Reading, ReadingKind, SharedMem};
 use std::time::{Duration, Instant};
 
-/// How long HWiNFO's poll counter may stand still before we assume the
-/// instance behind it is gone and go looking for a new one.
+/// How long HWiNFO's poll counter may stand still before saying so.
 ///
 /// Time, not iterations: HWiNFO polls its sensors about every two seconds
 /// whatever `--interval` we sample at, so counting rounds of the loop would
 /// declare a perfectly healthy HWiNFO dead as soon as anyone passed a short
 /// interval.
 const HWINFO_STALL: Duration = Duration::from_secs(30);
+
+/// How long to wait for the Pico's answer to `?W`.
+///
+/// Comfortably more than a round of the firmware's own loop, which sleeps
+/// `SAMPLE_PERIOD` (250 ms) between reads of the link and redraws its graphs
+/// in between: a display busy drawing must not be mistaken for one that
+/// cannot answer at all.
+const COOLANT_WINDOW: Duration = Duration::from_millis(750);
+
+/// Unanswered rounds before the question stops being asked. Firmware older
+/// than the question never answers it, and waiting out the window on every
+/// round for the rest of the session would be a poor way to find that out.
+const COOLANT_GIVE_UP: u32 = 5;
 
 /// Defaults when `--cpu` is not given. Exact label matches are tried in this
 /// order, then the loose rules in `pick`.
@@ -78,6 +91,12 @@ pub struct Config {
     /// Wait for HWiNFO instead of giving up. The tray sets this, because at
     /// login it may well start before HWiNFO does.
     pub wait_for_hwinfo: bool,
+    /// Ask the Pico for its coolant reading and publish it to HWiNFO, so the
+    /// PC can see the one measurement only the Pico has.
+    pub coolant: bool,
+    /// What to publish when that reading is lost. `None` leaves the last one
+    /// standing instead.
+    pub coolant_failsafe: Option<f64>,
 }
 
 #[derive(Default, Clone)]
@@ -383,9 +402,15 @@ fn open_hwinfo(config: &Config, sink: &dyn Sink, status: &mut Status, control: &
     loop {
         match SharedMem::open() {
             Ok(shm) => {
-                status.hwinfo_ok = true;
-                status.problem = None;
-                sink.status(status);
+                // Only on the way back from an outage. This runs every round,
+                // and `problem` may be describing the serial port rather than
+                // HWiNFO — clearing that here would report a healthy link to a
+                // Pico that is not plugged in.
+                if !status.hwinfo_ok {
+                    status.hwinfo_ok = true;
+                    status.problem = None;
+                    sink.status(status);
+                }
                 return Opened::Ready(shm);
             }
             Err(err) => {
@@ -429,14 +454,35 @@ pub fn run(config: &Config, sink: &dyn Sink, control: &Control) -> Result<(), St
     // Nothing is held until a port is opened, so the updater may start at once.
     control.set_idle(true);
 
-    let mut shm = match open_hwinfo(config, sink, &mut status, control) {
-        Opened::Ready(shm) => shm,
-        Opened::Gone => return Err(status.problem.unwrap_or_default()),
-        Opened::Shutdown => return Ok(()),
+    // Created before the first reading, not after: HWiNFO only discovers
+    // custom sensors when its own sensors start, so the keys have to exist by
+    // the time it next looks. `--dry-run` is diagnostic and leaves the
+    // registry alone, which also means it has no port to ask over.
+    let mut coolant = match (config.coolant, config.dry_run) {
+        (true, false) => match coolant::Publisher::open(config.coolant_failsafe) {
+            Ok(publisher) => {
+                sink.log(&format!(
+                    "publishing coolant to HWiNFO as \"{}\"",
+                    coolant::Publisher::describe()
+                ));
+                Some(publisher)
+            }
+            // Not fatal. The display is what this program is for; this is a
+            // sideline, and one the user can be told about and carry on.
+            Err(err) => {
+                sink.error(&err);
+                None
+            }
+        },
+        _ => None,
     };
 
     let mut port: Option<serial::Port> = None;
     let mut port_error_shown = false;
+
+    // This round's answer, published at the top of the next one.
+    let mut coolant_reading: Option<f64> = None;
+    let mut coolant_misses: u32 = 0;
 
     let mut picks = Picks::default();
     let mut described = String::new();
@@ -444,6 +490,7 @@ pub fn run(config: &Config, sink: &dyn Sink, control: &Control) -> Result<(), St
 
     let mut last_poll_time = 0i64;
     let mut last_poll_change = Instant::now();
+    let mut stalled = false;
 
     let interval = Duration::from_millis(u64::from(config.interval_ms.max(1)));
     let mut next_sample = Instant::now();
@@ -472,10 +519,54 @@ pub fn run(config: &Config, sink: &dyn Sink, control: &Control) -> Result<(), St
             status.paused = false;
             port_error_shown = false;
             next_sample = Instant::now();
+            // None of the pause counts against the Pico: it was this program
+            // that stopped asking, and the port it would have asked over was
+            // deliberately handed to something else.
+            if let Some(publisher) = &mut coolant {
+                publisher.resume();
+            }
             sink.log("resumed");
             sink.status(&status);
             continue;
         }
+
+        // Every round, including the ones that give up further down: what a
+        // fan curve reads has to be maintained whether or not the Pico is
+        // answering, and going quiet would leave it acting on a number that
+        // stopped being true.
+        if let Some(publisher) = &mut coolant {
+            match publisher.publish(coolant_reading.take()) {
+                Ok(Some(note)) => sink.log(&note),
+                Ok(None) => {}
+                Err(err) => sink.error(&err),
+            }
+        }
+
+        // Opened for this round and dropped at the end of it, rather than
+        // held for the life of the process.
+        //
+        // A mapping kept open is a section HWiNFO cannot replace. Its block is
+        // named — `Global\HWiNFO_SENS_SM2` — and a named section that still
+        // has a handle on it outlives the process that made it, so a restarting
+        // HWiNFO gets that same object back from `CreateFileMapping` no matter
+        // what size it asked for. It then writes a sensor list that need not
+        // still fit, off the end of the view, and dies with an access
+        // violation. Adding a custom sensor is exactly what makes the list
+        // outgrow the block, so this was reliably fatal to the HWiNFO restart
+        // that publishing coolant asks for in the first place.
+        //
+        // Ours is the handle most likely to be the last one, since a reader
+        // that polls — FanControl's HWiNFO plugin, say — is not holding the
+        // section between polls either. So do the same: hold it for the read
+        // and no longer.
+        //
+        // Before the port is claimed below, so that waiting for HWiNFO to come
+        // back does not also keep the updater away from the Pico.
+        let block = match open_hwinfo(config, sink, &mut status, control) {
+            Opened::Ready(block) => block,
+            Opened::Gone => return Err(status.problem.clone().unwrap_or_default()),
+            Opened::Shutdown => return Ok(()),
+        };
 
         // Claim the port *before* going anywhere near it, not after opening it.
         // Otherwise a pause arriving between the check above and the open below
@@ -485,9 +576,7 @@ pub fn run(config: &Config, sink: &dyn Sink, control: &Control) -> Result<(), St
             control.set_idle(false);
         }
 
-        // Detect an HWiNFO restart: the block either goes invalid or freezes,
-        // because a fresh instance publishes a brand new section.
-        let readings = match shm.read_all() {
+        let readings = match block.read_all() {
             Ok(r) => r,
             Err(err) => {
                 sink.error(&format!("{err}; reconnecting to HWiNFO..."));
@@ -498,32 +587,28 @@ pub fn run(config: &Config, sink: &dyn Sink, control: &Control) -> Result<(), St
                 if !control.sleep(2000) {
                     return Ok(());
                 }
-                match open_hwinfo(config, sink, &mut status, control) {
-                    Opened::Ready(fresh) => shm = fresh,
-                    Opened::Gone => return Err(status.problem.unwrap_or_default()),
-                    Opened::Shutdown => return Ok(()),
-                }
                 last_poll_change = Instant::now();
                 continue;
             }
         };
 
-        let poll_time = shm.poll_time();
+        let poll_time = block.poll_time();
+        // Everything below is either slow or talks to the Pico. None of it
+        // needs the block, and all of it is time spent pinning a section
+        // HWiNFO may be trying to replace.
+        drop(block);
+
         if poll_time != last_poll_time {
             last_poll_time = poll_time;
             last_poll_change = Instant::now();
-        } else if last_poll_change.elapsed() > HWINFO_STALL {
-            sink.error("HWiNFO stopped updating; reopening shared memory");
-            match open_hwinfo(config, sink, &mut status, control) {
-                Opened::Ready(fresh) => shm = fresh,
-                // Losing the block entirely is the caller's problem; a frozen
-                // one we can keep staring at in case it comes back.
-                Opened::Gone => {}
-                Opened::Shutdown => return Ok(()),
-            }
-            last_poll_change = Instant::now();
+            stalled = false;
+        } else if !stalled && last_poll_change.elapsed() > HWINFO_STALL {
+            // Nothing to reopen: the next round opens a fresh block anyway.
+            // This is only worth saying because readings that never change are
+            // otherwise indistinguishable from a machine sitting idle.
+            sink.error("HWiNFO has stopped updating its sensors");
+            stalled = true;
             resolved = false;
-            continue;
         }
         status.hwinfo_ok = true;
 
@@ -576,6 +661,9 @@ pub fn run(config: &Config, sink: &dyn Sink, control: &Control) -> Result<(), St
                                 status.problem = None;
                                 port = Some(p);
                                 port_error_shown = false;
+                                // A different device, or the same one after a
+                                // firmware update, deserves asking again.
+                                coolant_misses = 0;
                             }
                             Err(err) => {
                                 let err = err.to_string();
@@ -612,18 +700,45 @@ pub fn run(config: &Config, sink: &dyn Sink, control: &Control) -> Result<(), St
             }
 
             if let Some(p) = &mut port {
-                if let Err(err) = p.write_line(&line) {
-                    let err = err.to_string();
-                    sink.error(&format!("{err}; will reconnect"));
-                    port = None;
-                    port_error_shown = false;
-                    status.connected = false;
-                    status.problem = Some(err);
-                    sink.status(&status);
-                    if !control.sleep(1000) {
-                        return Ok(());
+                // One round trip, both directions: hand over what HWiNFO
+                // knows, then ask for the one reading it cannot have.
+                let asking = coolant.is_some() && coolant_misses < COOLANT_GIVE_UP;
+                let exchange = match p.write_line(&line) {
+                    Ok(()) if asking => p.ask("?W\n", "W,", COOLANT_WINDOW),
+                    Ok(()) => Ok(None),
+                    Err(err) => Err(err),
+                };
+                match exchange {
+                    Ok(Some(answer)) => {
+                        coolant_misses = 0;
+                        // `W,-` is the firmware answering that it has no
+                        // reading yet, which is an answer, just not a number.
+                        coolant_reading = answer.trim().parse().ok();
                     }
-                    continue;
+                    Ok(None) if asking => {
+                        coolant_misses += 1;
+                        if coolant_misses == COOLANT_GIVE_UP {
+                            sink.error(
+                                "the Pico is not answering ?W, so there is no coolant reading \
+                                 to publish — deploy this build's firmware, which knows the \
+                                 question. Not asking again until it reconnects",
+                            );
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(err) => {
+                        let err = err.to_string();
+                        sink.error(&format!("{err}; will reconnect"));
+                        port = None;
+                        port_error_shown = false;
+                        status.connected = false;
+                        status.problem = Some(err);
+                        sink.status(&status);
+                        if !control.sleep(1000) {
+                            return Ok(());
+                        }
+                        continue;
+                    }
                 }
             }
         }

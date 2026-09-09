@@ -18,7 +18,11 @@ its desktop-only Pillow dependency - is not firmware.
 
 Usage:
     pip install pillow
-    python tools/render_preview.py [output.png]
+    python tools/render_preview.py [output.png] [--row MODE]
+
+`--row` picks what the bottom header row shows - `pump` (the default, and
+what the README's preview carries), `fps`, `range` or `frame` - so the modes
+that need a game running can be checked without one.
 
 Run this after any display-related change instead of hand-checking layout
 on hardware, and after any change worth showing in the README.
@@ -39,7 +43,17 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 FIRMWARE_DIR = REPO_ROOT / "firmware"
-OUT_PATH = Path(sys.argv[1]) if len(sys.argv) > 1 else REPO_ROOT / "docs" / "preview.png"
+_ROW_NAMES = ("pump", "fps", "range", "frame")
+
+_argv = sys.argv[1:]
+if "--row" in _argv:
+    _at = _argv.index("--row")
+    ROW_MODE = _ROW_NAMES.index(_argv[_at + 1])
+    del _argv[_at:_at + 2]
+else:
+    ROW_MODE = 0
+
+OUT_PATH = Path(_argv[0]) if _argv else REPO_ROOT / "docs" / "preview.png"
 
 sys.path.insert(0, str(FIRMWARE_DIR / "lib"))
 sys.path.insert(0, str(FIRMWARE_DIR))
@@ -254,6 +268,17 @@ main.pc_gpu = gpu_hist[-1]
 main.pc_pump = 1540
 main.pc_cpu_w = cpu_w_hist[-1]
 main.pc_gpu_w = gpu_w_hist[-1]
+
+# Frame metrics for the modes the bottom row cycles through. A GPU-limited
+# game at a high refresh rate, which is the case the layout has to survive:
+# four digits in every field and both percentiles present.
+main.pc_fps = 165
+main.pc_fps_low = 98
+main.pc_fps_high = 187
+main.pc_frame_ms = 1000.0 / main.pc_fps
+main.pc_bound = "G"
+main._row_mode = ROW_MODE
+
 main.pc_last_ms = _time.ticks_ms()
 
 # =========================================================

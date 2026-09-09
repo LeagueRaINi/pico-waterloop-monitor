@@ -49,6 +49,9 @@ HOT        = st7789.color565(255, 140, 60)
 CRIT       = st7789.color565(255, 70, 70)
 CPU_COL    = st7789.color565(255, 120, 90)
 GPU_COL    = st7789.color565(150, 130, 255)
+# The frame-metric rows. A colour of their own, so a glance at the bottom row
+# says whether it is showing the loop or the game without reading the label.
+FPS_COL    = st7789.color565(140, 220, 130)
 # Muted variants for the temperature panel, where coolant is the subject and
 # the silicon is context. On the power panel they are the subject, so they
 # keep their full-strength colours there.
@@ -136,6 +139,21 @@ PC_UNIT_DY         = 4          # centres the 8px unit against the 16px value
 PC_ROW_Y           = (0, 21, 42)
 PUMP_MIN_RPM       = 300        # below this the pump is considered stalled
 
+# The bottom row cycles (see ROW_PUMP and friends). Every mode right-aligns on
+# the same 200px edge the two rows above do, so the column does not jump as it
+# cycles.
+#
+# The frame time needs five characters where an RPM needs four ("999.9"), and
+# a two-character unit where the others have three - so it gets its own pair,
+# shifted left by exactly the character it gained and the one its unit lost.
+PC_COL_FRAME       = 102
+PC_COL_FRAME_UNIT  = 184
+# Low / current / high across the row, at full size. Three four-character
+# fields in the 16px font is 192 of the row's 200 pixels - which is exactly
+# why that mode has no label. See _draw_fps_range_row.
+PC_COL_RANGE       = 0
+PC_RANGE_STEP      = 68         # 4 characters, plus 4px of air
+
 GRAPH_X            = 8          # matches the coolant number's left edge
 GRAPH_W            = 304        # both margins are 8px, same as the PC panel's right edge
 # One graph for every temperature, one for power.
@@ -222,12 +240,20 @@ gpu_w_fine = Series(FINE_POINTS)
 ALL_FINE_SERIES = (loop_fine, cpu_fine, gpu_fine, cpu_w_fine, gpu_w_fine)
 
 # latest values from the PC bridge
-pc_cpu     = None
-pc_gpu     = None
-pc_pump    = None      # pump RPM, off the CPU fan header
-pc_cpu_w   = None
-pc_gpu_w   = None
-pc_last_ms = None
+pc_cpu       = None
+pc_gpu       = None
+pc_pump      = None    # pump RPM, off the CPU fan header
+pc_cpu_w     = None
+pc_gpu_w     = None
+# Frame metrics for whatever is rendering on the PC, from HWiNFO's PresentMon
+# capture. All None when nothing is - the bridge does not invent a frame rate
+# for an idle desktop, and neither does this.
+pc_fps       = None    # current, frames per second
+pc_fps_low   = None    # 1% low
+pc_fps_high  = None    # 99th percentile
+pc_frame_ms  = None    # frame time, milliseconds
+pc_bound     = None    # "C" or "G": which of the two is holding frames back
+pc_last_ms   = None
 
 # =========================================================
 # OFF-SCREEN BUFFERS (RGB565, big-endian)
@@ -471,13 +497,22 @@ coolant_c = None
 # MicroPython exposes that USB port as a serial console.  While this script is
 # running it owns stdin, so the PC-side bridge can just write lines to it:
 #
-#     T,<cpu>,<gpu>,<pump>,<cpuW>,<gpuW>\n
-#         e.g.  "T,64.5,71.0,1532,142,318"  or  "T,-,71.0,-,-,318"
+#     T,<cpu>,<gpu>,<pump>,<cpuW>,<gpuW>,<fps>,<low>,<high>,<frameMs>,<bound>\n
+#         e.g.  "T,64.5,71.0,1532,142,318,144,98,171,6.9,G"
+#               "T,-,71.0,-,-,318"
 #
 # CPU and GPU are hotspot temperatures, pump is RPM off the CPU fan header,
-# and the last two are CPU package power and GPU board power in watts.
+# and the next two are CPU package power and GPU board power in watts.
+#
+# The rest are frame metrics for whatever is rendering on the PC, which the
+# bottom row of the header cycles through: the current frame rate, its 1% low
+# and 99th percentile, the frame time in milliseconds, and "C" or "G" for
+# which of the two is holding frames back ("-" for neither, which is what a
+# frame cap or vsync looks like).
+#
 # "-" (or anything unparsable) means that sensor is unavailable.  Trailing
-# fields may be missing entirely, so an older bridge still works.
+# fields may be missing entirely, so an older bridge still works - one that
+# stops at <gpuW> simply leaves the frame modes showing dashes.
 #
 # The updater asks one question, so that an update with nothing to send need
 # not stop this script to find that out. A match means the device already
@@ -495,6 +530,11 @@ coolant_c = None
 #     ?W      ->   W,<celsius>                        or   W,-
 # =========================================================
 DEPLOY_RECORD = "/.pico-deploy"
+
+# The longest line the bridge can send, with room to spare: every field at its
+# widest comes to 52 characters. Anything longer is treated as a runaway and
+# dropped to resync, so this has to grow whenever the protocol does.
+RX_LINE_MAX = 96
 
 _rx_line = ""
 _stdin_poll = None
@@ -517,6 +557,14 @@ def _parse_field(parts, index, lo, hi):
     if v < lo or v > hi:
         return None
     return v
+
+
+def _parse_flag(parts, index, allowed):
+    """One of `allowed`, or None - for the fields that carry a letter."""
+    if len(parts) <= index:
+        return None
+    flag = parts[index].upper()
+    return flag if flag in allowed else None
 
 
 _deploy_id = None
@@ -574,6 +622,7 @@ def _handle_query(line):
 
 def _handle_line(line):
     global pc_cpu, pc_gpu, pc_pump, pc_cpu_w, pc_gpu_w, pc_last_ms, _idle_ms
+    global pc_fps, pc_fps_low, pc_fps_high, pc_frame_ms, pc_bound
     if line[:1] == "?":
         _handle_query(line)
         return
@@ -585,6 +634,11 @@ def _handle_line(line):
     pc_pump = _parse_field(parts, 3, 0, 20000)
     pc_cpu_w = _parse_field(parts, 4, 0, 2000)
     pc_gpu_w = _parse_field(parts, 5, 0, 2000)
+    pc_fps = _parse_field(parts, 6, 0, 9999)
+    pc_fps_low = _parse_field(parts, 7, 0, 9999)
+    pc_fps_high = _parse_field(parts, 8, 0, 9999)
+    pc_frame_ms = _parse_field(parts, 9, 0, 1000)
+    pc_bound = _parse_flag(parts, 10, ("C", "G"))
     pc_last_ms = time.ticks_ms()
     _idle_ms = 0
 
@@ -607,7 +661,7 @@ def poll_pc_link():
                 except Exception:
                     pass
                 _rx_line = ""
-        elif len(_rx_line) < 48:
+        elif len(_rx_line) < RX_LINE_MAX:
             _rx_line += ch
         else:
             _rx_line = ""     # runaway line, resync
@@ -628,18 +682,21 @@ def pc_link_fresh():
 # Sampling carries on while dark, so waking shows a real 30 minutes of history
 # rather than an empty graph.
 #
-# Two of the four buttons (`_key_confirmed[0]` and `[1]`) do something once
-# the panel is actually lit; the other two only ever wake it, same as
-# before. `key0`/`_key_confirmed[0]` (zoom) is the bottom-right button on
-# this board and rotation, `key1`/`[1]` (sleep-now) is bottom-left - not
-# what `tft_buttons.py`'s own comments claim, since those describe a
-# different program's screen orientation, not this one's. Confirmed on
-# actual hardware; if the board or rotation ever changes, don't trust this
-# either without checking again. While dark, all four are equivalent - any
-# of them wakes the panel, and the two with a job are read again once it
-# is up, so the press that woke it does not also count as that job's
-# first press. A tap does not always register - debounce (see
-# _debounce_buttons) needs the same reading on two consecutive ~250ms
+# Three of the four buttons (`_key_confirmed[0]`, `[1]` and `[2]`) do
+# something once the panel is actually lit; the fourth only ever wakes it,
+# same as before. `key0`/`_key_confirmed[0]` (zoom) is the bottom-right
+# button on this board and rotation, `key1`/`[1]` (sleep-now) is
+# bottom-left - not what `tft_buttons.py`'s own comments claim, since those
+# describe a different program's screen orientation, not this one's.
+# Confirmed on actual hardware; if the board or rotation ever changes, don't
+# trust this either without checking again. `key2`/`[2]` cycles the bottom
+# header row (see ROW_PUMP and friends) and is one of the two top buttons -
+# which of them has not been checked on hardware, so if it turns out to be
+# the other one, swap the index rather than the wiring. While dark, all
+# four are equivalent - any of them wakes the panel, and the three with a
+# job are read again once it is up, so the press that woke it does not also
+# count as that job's first press. A tap does not always register - debounce
+# (see _debounce_buttons) needs the same reading on two consecutive ~250ms
 # polls, so a press has to be held for a bit, not just tapped.
 # =========================================================
 try:
@@ -664,6 +721,26 @@ _idle_ms = 0
 
 _zoom_level = 0   # index into ZOOM_LEVELS/ZOOM_POINTS/ZOOM_LABELS; 0 = full window
 
+# What the bottom header row is showing. The pump is the one the loop cares
+# about and stays the default; the other three are the same row spent on the
+# PC's frame metrics instead, for when the interesting question is what the
+# machine is doing rather than how warm the water is.
+#
+# One row rather than a fourth: at 16px a row the header holds three, and
+# coolant, CPU and GPU are not negotiable. Cycling costs a button press and
+# keeps every mode full-size and readable across the room, which a squeezed-in
+# fourth row would not be.
+#
+# These index `_ROW_DRAW`, which is what actually draws them and is what says
+# how many there are - so a mode added there needs a name here, in the same
+# order, and nothing else.
+ROW_PUMP      = 0   # pump RPM
+ROW_FPS       = 1   # current frame rate, and what is limiting it
+ROW_FPS_RANGE = 2   # 1% low / current / 99th percentile
+ROW_FRAME     = 3   # frame time in milliseconds
+
+_row_mode = ROW_PUMP
+
 # Set when standby was entered by the sleep-now button rather than the idle
 # timeout - see leave_standby's use of it below.
 _manual_sleep = False
@@ -674,6 +751,7 @@ _manual_sleep = False
 _prev_wake_pressed = False
 _prev_zoom_pressed = False
 _prev_sleep_pressed = False
+_prev_row_pressed = False
 
 
 def _standby_due():
@@ -740,13 +818,26 @@ def _cycle_zoom():
         _pop_live()
 
 
+def _cycle_row_mode():
+    """
+    Step the bottom header row to the next mode, wrapping back to the pump.
+
+    Nothing is redrawn here: `_row_mode` is part of `draw_pc_panel`'s cache
+    key, so the panel is already going to notice on this same tick of the main
+    loop - which runs `draw_pc_panel` a few lines after this. The graphs, which
+    _cycle_zoom does have to force, are on a slower timer of their own.
+    """
+    global _row_mode
+    _row_mode = (_row_mode + 1) % len(_ROW_DRAW)
+
+
 def _poll_buttons():
     """
-    One tick's worth of wake/zoom/sleep-now button handling.
+    One tick's worth of wake/zoom/sleep-now/row button handling.
 
-    Edge, not level, for all three: leaving standby needs a fresh press so
-    the same press that woke the panel is not also read as zoom's or
-    sleep-now's first press once the checks below run; zoom and sleep-now
+    Edge, not level, for all of them: leaving standby needs a fresh press so
+    the same press that woke the panel is not also read as zoom's, sleep-now's
+    or the row button's first press once the checks below run; those three
     need it so holding the button does not repeat the action every tick.
 
     Manual sleep only leaves on a real press, never on `pc_link_fresh()`:
@@ -756,11 +847,13 @@ def _poll_buttons():
     silent for the whole `STANDBY_AFTER_MS` - and has only just come back.
     """
     global _prev_wake_pressed, _prev_zoom_pressed, _prev_sleep_pressed
+    global _prev_row_pressed
 
     _debounce_buttons()
     wake_now = any(_key_confirmed)
     zoom_now = len(_key_confirmed) > 0 and _key_confirmed[0]
     sleep_now = len(_key_confirmed) > 1 and _key_confirmed[1]
+    row_now = len(_key_confirmed) > 2 and _key_confirmed[2]
 
     if _standby:
         woke = wake_now and not _prev_wake_pressed
@@ -772,10 +865,13 @@ def _poll_buttons():
         _cycle_zoom()
     elif sleep_now and not _prev_sleep_pressed:
         enter_standby(manual=True)
+    elif row_now and not _prev_row_pressed:
+        _cycle_row_mode()
 
     _prev_wake_pressed = wake_now
     _prev_zoom_pressed = zoom_now
     _prev_sleep_pressed = sleep_now
+    _prev_row_pressed = row_now
 
 # =========================================================
 # STATIC SCREEN (drawn once directly to the display)
@@ -821,11 +917,12 @@ _last_pc_key = None
 # it sits next to, and a lone "-" strands itself against the panel edge.
 NO_VALUE_3 = " --"
 NO_VALUE_4 = "  --"
+NO_VALUE_5 = "   --"
 
 
 def _pc_row(label, y, label_color, value_text, value_color, value_unit=None,
             watt_text=None, watt_color=None,
-            value_x=PC_COL_VALUE, unit_x=PC_COL_VALUE_UNIT):
+            value_x=PC_COL_VALUE, unit_x=PC_COL_VALUE_UNIT, unit_color=None):
     # The CPU and GPU labels carry the series colour - that is what identifies
     # the traces on the graphs below, so neither graph needs a legend.
     _buf_text(pc_buf, font_med, label, 0, y, label_color, BG,
@@ -833,8 +930,12 @@ def _pc_row(label, y, label_color, value_text, value_color, value_unit=None,
     _buf_text(pc_buf, font_med, value_text, value_x, y, value_color, BG,
               PC_BUF_W, PC_BUF_H)
     if value_unit is not None:
-        _buf_text(pc_buf, font_small, value_unit, unit_x,
-                  y + PC_UNIT_DY, value_color, BG, PC_BUF_W, PC_BUF_H)
+        # The unit normally belongs to its value and is drawn in the same
+        # colour; the frame-rate row is the one that colours it separately,
+        # because there it is naming a part rather than a unit.
+        _buf_text(pc_buf, font_small, value_unit, unit_x, y + PC_UNIT_DY,
+                  value_color if unit_color is None else unit_color,
+                  BG, PC_BUF_W, PC_BUF_H)
     if watt_text is not None:
         _buf_text(pc_buf, font_med, watt_text, PC_COL_WATTS, y, watt_color, BG,
                   PC_BUF_W, PC_BUF_H)
@@ -842,18 +943,108 @@ def _pc_row(label, y, label_color, value_text, value_color, value_unit=None,
                   y + PC_UNIT_DY, watt_color, BG, PC_BUF_W, PC_BUF_H)
 
 
+def _int_or_none(value):
+    return None if value is None else int(value)
+
+
+def _draw_pump_row(y, live):
+    rpm = _int_or_none(pc_pump) if live else None
+    if rpm is None:
+        _pc_row("PUMP", y, STALE, NO_VALUE_4, STALE, "RPM",
+                value_x=PC_COL_PUMP, unit_x=PC_COL_PUMP_UNIT)
+        return
+    # A stalled pump is the one failure that actually matters here, so it
+    # gets the alarm colour rather than blending in.
+    _pc_row("PUMP", y, PUMP_COL, "{:4d}".format(rpm),
+            CRIT if rpm < PUMP_MIN_RPM else TEXT_BRIGHT, "RPM",
+            value_x=PC_COL_PUMP, unit_x=PC_COL_PUMP_UNIT)
+
+
+def _draw_fps_row(y, live):
+    """
+    The frame rate, with the unit slot spent on what is limiting it.
+
+    The label on the left already says these are frames per second, so a "FPS"
+    on the right was repeating itself. It says "CPU" or "GPU" instead, in that
+    part's own colour - the same colour its trace carries on the graphs below,
+    so it needs no legend either - and falls back to "FPS" when neither side
+    is saturated, which is what a frame cap or vsync looks like and is not a
+    bottleneck worth naming.
+    """
+    fps = _int_or_none(pc_fps) if live else None
+    if fps is not None and pc_bound is not None:
+        unit = "CPU" if pc_bound == "C" else "GPU"
+        unit_color = CPU_COL if pc_bound == "C" else GPU_COL
+    else:
+        unit, unit_color = "FPS", None
+    _pc_row("FPS", y, FPS_COL if fps is not None else STALE,
+            NO_VALUE_4 if fps is None else "{:4d}".format(fps),
+            STALE if fps is None else TEXT_BRIGHT, unit,
+            value_x=PC_COL_PUMP, unit_x=PC_COL_PUMP_UNIT, unit_color=unit_color)
+
+
+def _draw_fps_range_row(y, live):
+    """
+    1% low, current and 99th percentile, all at the size everything else on
+    the panel is drawn at.
+
+    No label, and no room for one: three four-character numbers in the 16px
+    font is 192 of the row's 200 pixels. Shrinking them to buy a caption made
+    the numbers the smallest thing on the display, which for the row whose
+    entire point is the spread is the wrong way round.
+
+    Colour carries what the caption would have said, and it is the same colour
+    language the rest of the panel already uses: the 1% low - the number
+    actually felt as stutter - is warm, the current rate is the bright one in
+    the middle, and the 99th is dim as the least interesting of the three.
+    Left to right is low to high, the order they are quoted in.
+    """
+    for slot, (value, color) in enumerate((
+            (pc_fps_low, HOT),
+            (pc_fps, TEXT_BRIGHT),
+            (pc_fps_high, TEXT_DIM))):
+        shown = _int_or_none(value) if live else None
+        _buf_text(pc_buf, font_med,
+                  NO_VALUE_4 if shown is None else "{:4d}".format(shown),
+                  PC_COL_RANGE + slot * PC_RANGE_STEP, y,
+                  STALE if shown is None else color, BG, PC_BUF_W, PC_BUF_H)
+
+
+def _draw_frame_row(y, live):
+    ms = pc_frame_ms if live else None
+    _pc_row("FRAME", y, FPS_COL if ms is not None else STALE,
+            NO_VALUE_5 if ms is None else "{:5.1f}".format(ms),
+            STALE if ms is None else TEXT_BRIGHT, "ms",
+            value_x=PC_COL_FRAME, unit_x=PC_COL_FRAME_UNIT)
+
+
+_ROW_DRAW = (_draw_pump_row, _draw_fps_row, _draw_fps_range_row, _draw_frame_row)
+
+
 def draw_pc_panel():
     """Returns True if the buffer changed and needs blitting."""
     global _last_pc_key
 
     live = pc_link_fresh()
-    rpm = int(pc_pump) if pc_pump is not None else None
-    key = (live,
+    # Only what the current mode actually shows goes in the key. A frame rate
+    # moving while the row is on the pump is not a reason to redraw, and at
+    # 250ms a tick that would otherwise be most of them.
+    if _row_mode == ROW_PUMP:
+        bottom = (_int_or_none(pc_pump),)
+    elif _row_mode == ROW_FPS:
+        bottom = (_int_or_none(pc_fps), pc_bound)
+    elif _row_mode == ROW_FPS_RANGE:
+        bottom = (_int_or_none(pc_fps_low), _int_or_none(pc_fps),
+                  _int_or_none(pc_fps_high))
+    else:
+        bottom = (None if pc_frame_ms is None else round(pc_frame_ms, 1),)
+
+    key = (live, _row_mode,
            None if pc_cpu is None else int(pc_cpu),
            None if pc_gpu is None else int(pc_gpu),
-           rpm,
            None if pc_cpu_w is None else int(pc_cpu_w),
-           None if pc_gpu_w is None else int(pc_gpu_w))
+           None if pc_gpu_w is None else int(pc_gpu_w),
+           bottom)
     if key == _last_pc_key:
         return False
     _last_pc_key = key
@@ -871,15 +1062,7 @@ def draw_pc_panel():
         else:
             _pc_row(label, y, STALE, NO_VALUE_4, STALE, "C", NO_VALUE_3, STALE)
 
-    if live and rpm is not None:
-        # A stalled pump is the one failure that actually matters here, so it
-        # gets the alarm colour rather than blending in.
-        _pc_row("PUMP", PC_ROW_Y[2], PUMP_COL, "{:4d}".format(rpm),
-                CRIT if rpm < PUMP_MIN_RPM else TEXT_BRIGHT, "RPM",
-                value_x=PC_COL_PUMP, unit_x=PC_COL_PUMP_UNIT)
-    else:
-        _pc_row("PUMP", PC_ROW_Y[2], STALE, NO_VALUE_4, STALE, "RPM",
-                value_x=PC_COL_PUMP, unit_x=PC_COL_PUMP_UNIT)
+    _ROW_DRAW[_row_mode](PC_ROW_Y[2], live)
     return True
 
 # =========================================================

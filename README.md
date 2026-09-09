@@ -2,7 +2,7 @@
 
 A Raspberry Pi Pico with a Waveshare Pico LCD 2 (320×240, ST7789) showing custom-loop
 coolant temperature from an NTC thermistor, alongside CPU and GPU hotspot temperatures,
-power and pump RPM pulled from HWiNFO on the PC. The coolant reading can go back the
+power, pump RPM and frame metrics pulled from HWiNFO on the PC. The coolant reading can go back the
 other way too, as an HWiNFO custom sensor, so Windows can run the radiator fans off the
 water rather than off silicon — see [Coolant temperature on the PC](#coolant-temperature-on-the-pc).
 
@@ -45,6 +45,39 @@ Two panels over a shared 30-minute clock, 10-second buckets, newest pinned to th
 CPU and GPU labels carry their trace colours, so neither graph needs a legend. Pump RPM
 turns red below 300. With no PC link the coolant half still works and the PC rows grey out.
 
+### The bottom header row
+
+The header holds three rows and coolant, CPU and GPU are not negotiable, so the third
+cycles rather than splitting into a fourth too small to read across the room. One of the
+top buttons steps it:
+
+![The four bottom-row modes: pump RPM, frame rate, the low/current/high spread, and frame
+time](docs/row-modes.png)
+
+| | |
+| --- | --- |
+| **PUMP** | Pump RPM, red below 300. The default, and the one the loop itself cares about |
+| **FPS** | Current frame rate. The unit slot names what is limiting it — `CPU` or `GPU`, in that part's own colour, falling back to `FPS` when neither is saturated |
+| *(unlabelled)* | 1% low, current and 99th percentile. Warm / bright / dim, left to right, low to high — three full-size numbers is the whole row, which is why this one has no caption |
+| **FRAME** | Frame time in milliseconds |
+
+The frame metrics come from HWiNFO's PresentMon capture, which publishes one sensor per
+presenting process. The bridge reports whichever is actually driving the GPU — per-frame
+GPU busy time times frame rate, so a browser scrolling at 240 fps does not outrank a game
+at 90 — and never the desktop compositor. `--fps <text>` pins a process by name instead.
+Nothing is rendering, or PresentMon is off? Every frame mode shows dashes; the pump does
+not.
+
+"CPU-limited" and "GPU-limited" are decided per frame rather than off utilisation
+percentages: whichever side is busy for at least 95% of the frame is the one holding it
+back. When neither is, the frame rate is being held by something else — a cap or vsync —
+which is a third answer, not a quieter version of either of the first two.
+
+One caveat, shared with every tool built on these counters: PresentMon charges the gap
+between frames of a *capped* application to CPU busy time rather than to a wait, so a
+vsynced 60 fps app reads as CPU-limited. Nothing in the data tells that apart from a real
+CPU limit. It is right where it matters — an application rendering as fast as it can.
+
 After five minutes without PC data the panel goes dark — the backlight is what ages here
 and most of what the board draws. Sampling carries on while it is off, so waking shows a
 real 30 minutes rather than an empty graph. PC data returning wakes it, as does any of the
@@ -57,7 +90,8 @@ width. The three longer ones are trailing slices of the same history already bei
 collected; the 30-second one draws from a small dedicated 1-second-resolution buffer,
 since 10-second buckets would give it only 3 points. Which window is active shows in the
 power graph's top-right corner. Bottom-left blanks the panel immediately instead of
-waiting out the idle timeout. The other two just wake it, like any button did before.
+waiting out the idle timeout. One of the top two cycles the bottom header row through the
+modes above; the remaining one just wakes it, like any button did before.
 While dark, all four are equivalent: any press wakes the panel, and only the press after
 that does its own job. A tap does not always register — buttons are debounced, so a
 press has to be held for a couple hundred milliseconds, not just tapped.
@@ -187,6 +221,7 @@ options only.
 | --- | --- |
 | `--list` | Every temperature, fan and power sensor HWiNFO exposes |
 | `--cpu` `--gpu` `--pump` `--cpu-power` `--gpu-power` | Override a sensor by label |
+| `--fps <text>` | Report frame metrics for this process, rather than whichever is using the most GPU |
 | `--port COMn` `--interval <secs>` `--dry-run` `--force` | |
 | `--coolant-sensor` | Publish the Pico's coolant reading to HWiNFO as a custom sensor |
 | `--coolant-failsafe <C>` `--no-coolant-failsafe` | What that sensor says when the reading is lost |
@@ -235,8 +270,15 @@ After 8 seconds of silence the display greys the PC rows and breaks the graph li
 than inventing values.
 
 ```
-T,<cpu>,<gpu>,<pump>,<cpuW>,<gpuW>\n     e.g.  T,64.5,71.0,1532,142,318
+T,<cpu>,<gpu>,<pump>,<cpuW>,<gpuW>,<fps>,<low>,<high>,<frameMs>,<bound>\n
+
+e.g.  T,64.5,71.0,1532,142,318,144,98,171,6.9,G
+      T,64.5,71.0,1532,142,318                  (an older bridge; frame modes show dashes)
 ```
+
+`<bound>` is `C`, `G` or `-` for which of the two is limiting the frame rate. The five
+frame fields were appended rather than inserted, which is what lets a display running
+older firmware go on working against a bridge that has learned to send more.
 
 Two questions go the other way, on the same link. The updater asks the first, so that an
 update with nothing to send does not have to stop the display to discover that; the
@@ -265,6 +307,8 @@ keeps the link silent for a bridge that does not want it.
 | The coolant sensor exists but never changes | The bridge is running without `--coolant-sensor`. Check the Run key, or re-run `--install --coolant-sensor` |
 | Coolant sensor stuck at 60 °C | That is the failsafe: the bridge is running but has had no reading for 30 seconds |
 | `the Pico is not answering ?W` | Firmware older than the question. `--deploy` this build's |
+| The frame modes always show `--` | Nothing is presenting, or HWiNFO's PresentMon capture is off. `--list` shows a `PresentMon [...]` sensor per process when it is on |
+| The frame modes follow the wrong program | Something else is using more GPU than the game. Pin it with `--fps <name>` |
 
 A port is only written to if enumeration reports it as USB vendor ID `2E8A`, so a wrong
 `--port` cannot spray text at whatever else owns it. `--force` overrides.
@@ -278,6 +322,7 @@ Constants at the top of [`firmware/main.py`](firmware/main.py):
 | `WINDOW_SECONDS` `HISTORY_POINTS` | Graph timeframe, and points across it |
 | `SAMPLE_PERIOD` `GRAPH_PERIOD_MS` | ADC and redraw periods |
 | `PC_TIMEOUT_MS` `PUMP_MIN_RPM` | Staleness cutoff, and the RPM below which the pump reads red |
+| `ROW_PUMP` … `ROW_FRAME` | What the bottom header row cycles through, and in what order |
 | `STANDBY_AFTER_MS` | Unlinked time before the panel goes dark; `0` keeps it lit |
 | `B` `R0` `R_FIXED` | Thermistor calibration |
 

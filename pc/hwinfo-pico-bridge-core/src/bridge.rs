@@ -5,6 +5,7 @@
 
 use crate::control::Control;
 use crate::coolant;
+use crate::frames::{Bound, Frames};
 use crate::serial;
 use hwinfo::{Reading, ReadingKind, SharedMem};
 use std::time::{Duration, Instant};
@@ -84,6 +85,9 @@ pub struct Config {
     pub pump: Option<String>,
     pub cpu_power: Option<String>,
     pub gpu_power: Option<String>,
+    /// Pin the frame-rate readings to one process, instead of reporting
+    /// whichever is using the most GPU. See `frames`.
+    pub fps: Option<String>,
     pub interval_ms: u32,
     pub force: bool,
     /// Resolve sensors and report readings, but never touch the serial port.
@@ -106,6 +110,8 @@ pub struct Status {
     pub pump: Option<f64>,
     pub cpu_power: Option<f64>,
     pub gpu_power: Option<f64>,
+    /// Frame metrics for whatever is rendering, or `None` when nothing is.
+    pub frames: Option<Frames>,
     pub port: Option<String>,
     pub hwinfo_ok: bool,
     pub connected: bool,
@@ -118,6 +124,34 @@ pub struct Status {
 impl Status {
     pub fn healthy(&self) -> bool {
         self.hwinfo_ok && self.connected && !self.paused && self.problem.is_none()
+    }
+
+    /// One update, as the Pico reads it — see the wire protocol in the README
+    /// and the PC LINK comment in `firmware/main.py`.
+    ///
+    /// Fields are only ever appended, and the firmware treats a missing tail
+    /// as "not sent": that is what lets a display running older firmware go on
+    /// working against a bridge that has learned to send more.
+    ///
+    /// Built here rather than at each call site so `--dry-run`, whose whole
+    /// job is to show what would be written, cannot print something the loop
+    /// would not actually write.
+    pub fn line(&self) -> String {
+        let frames = self.frames.as_ref();
+        let of = |pick: fn(&Frames) -> Option<f64>| frames.and_then(pick);
+        format!(
+            "T,{},{},{},{},{},{},{},{},{},{}",
+            fmt_temp(self.cpu),
+            fmt_temp(self.gpu),
+            fmt_rpm(self.pump),
+            fmt_watts(self.cpu_power),
+            fmt_watts(self.gpu_power),
+            fmt_fps(of(|f| f.fps)),
+            fmt_fps(of(|f| f.fps_low)),
+            fmt_fps(of(|f| f.fps_high)),
+            fmt_ms(of(|f| f.frame_ms)),
+            frames.map_or(Bound::Neither, |f| f.bound).code(),
+        )
     }
 }
 
@@ -338,6 +372,24 @@ pub fn fmt_watts(value: Option<f64>) -> String {
     }
 }
 
+/// Whole frames per second. The display has four digits for this, and a
+/// percentile taken off a one-frame loading-screen spike can exceed them.
+pub fn fmt_fps(value: Option<f64>) -> String {
+    match value {
+        Some(v) if v.is_finite() && (0.0..=9_999.0).contains(&v) => format!("{v:.0}"),
+        _ => "-".to_string(),
+    }
+}
+
+/// Frame time, to a tenth. Below about 4 ms the tenth is the only digit that
+/// moves; above a second this has stopped being a frame rate.
+pub fn fmt_ms(value: Option<f64>) -> String {
+    match value {
+        Some(v) if v.is_finite() && (0.0..=999.9).contains(&v) => format!("{v:.1}"),
+        _ => "-".to_string(),
+    }
+}
+
 /// A port that is safe to write to.
 pub struct ResolvedPort {
     pub name: String,
@@ -487,6 +539,9 @@ pub fn run(config: &Config, sink: &dyn Sink, control: &Control) -> Result<(), St
     let mut picks = Picks::default();
     let mut described = String::new();
     let mut resolved = false;
+    // Which process the frame metrics last came from. A change of hands is
+    // worth a log line; a steady state is not.
+    let mut rendering: Option<String> = None;
 
     let mut last_poll_time = 0i64;
     let mut last_poll_change = Instant::now();
@@ -631,15 +686,20 @@ pub fn run(config: &Config, sink: &dyn Sink, control: &Control) -> Result<(), St
         status.pump = Picks::value(&picks.pump, &readings);
         status.cpu_power = Picks::value(&picks.cpu_power, &readings);
         status.gpu_power = Picks::value(&picks.gpu_power, &readings);
+        // Rescanned every round rather than resolved once by index like the
+        // five above: which process these describe changes while the table
+        // stays exactly as it was. See `frames`.
+        status.frames = Frames::read(&readings, config.fps.as_deref());
 
-        let line = format!(
-            "T,{},{},{},{},{}\n",
-            fmt_temp(status.cpu),
-            fmt_temp(status.gpu),
-            fmt_rpm(status.pump),
-            fmt_watts(status.cpu_power),
-            fmt_watts(status.gpu_power)
-        );
+        let now_rendering = status.frames.as_ref().map(|f| f.process.clone());
+        if now_rendering != rendering {
+            if let Some(process) = &now_rendering {
+                sink.log(&format!("frame metrics from {process}"));
+            }
+            rendering = now_rendering;
+        }
+
+        let line = format!("{}\n", status.line());
 
         if !config.dry_run {
             if port.is_none() {

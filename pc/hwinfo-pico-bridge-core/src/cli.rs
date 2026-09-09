@@ -43,6 +43,11 @@ pub struct SensorArgs {
     #[arg(long, value_name = "TEXT")]
     pub gpu_power: Option<String>,
 
+    /// Report frame metrics for the process whose name contains this text,
+    /// instead of whichever one is using the most GPU
+    #[arg(long, value_name = "TEXT")]
+    pub fps: Option<String>,
+
     /// Seconds between updates [default: 1.0]
     #[arg(long, value_name = "SECS", value_parser = interval_secs)]
     pub interval: Option<f64>,
@@ -101,6 +106,7 @@ impl SensorArgs {
             pump: self.pump.clone(),
             cpu_power: self.cpu_power.clone(),
             gpu_power: self.gpu_power.clone(),
+            fps: self.fps.clone(),
             interval_ms: (self.interval.unwrap_or(DEFAULT_INTERVAL) * 1000.0) as u32,
             force: self.force,
             coolant: self.coolant_sensor,
@@ -125,6 +131,7 @@ impl SensorArgs {
             ("--pump", &self.pump),
             ("--cpu-power", &self.cpu_power),
             ("--gpu-power", &self.gpu_power),
+            ("--fps", &self.fps),
         ] {
             if let Some(value) = value {
                 flags.push(flag.to_string());
@@ -181,6 +188,8 @@ mod tests {
             "CPU (Tctl/Tdie)",
             "--gpu-power",
             "Total Board Power (TBP)",
+            "--fps",
+            "cyberpunk2077.exe",
             "--interval",
             "2.5",
             "--force",
@@ -195,6 +204,7 @@ mod tests {
         assert_eq!(again.to_flags(), flags);
         assert_eq!(again.cpu.as_deref(), Some("CPU (Tctl/Tdie)"));
         assert_eq!(again.gpu_power.as_deref(), Some("Total Board Power (TBP)"));
+        assert_eq!(again.fps.as_deref(), Some("cyberpunk2077.exe"));
         assert_eq!(again.interval, Some(2.5));
         assert!(again.force);
         assert!(again.coolant_sensor);

@@ -106,14 +106,7 @@ impl Sink for ConsoleSink {
 
     fn sample(&self, status: &Status) {
         if self.dry_run {
-            println!(
-                "T,{},{},{},{},{}",
-                bridge::fmt_temp(status.cpu),
-                bridge::fmt_temp(status.gpu),
-                bridge::fmt_rpm(status.pump),
-                bridge::fmt_watts(status.cpu_power),
-                bridge::fmt_watts(status.gpu_power)
-            );
+            println!("{}", status.line());
         }
     }
 }
@@ -123,11 +116,14 @@ fn report(line: &str) {
 }
 
 fn list_sensors(readings: &[Reading]) {
+    // The frame metrics are `Other`, which is also every memory timing and
+    // SMART counter HWiNFO has — so those come in by sensor name instead.
+    // Without them `--fps` would have nothing to be aimed at.
     let listed = |r: &Reading| {
         matches!(
             r.kind,
             ReadingKind::Temperature | ReadingKind::Fan | ReadingKind::Power
-        )
+        ) || r.sensor.to_lowercase().starts_with("presentmon")
     };
     let width = readings
         .iter()
@@ -143,10 +139,13 @@ fn list_sensors(readings: &[Reading]) {
         if !listed(r) {
             continue;
         }
-        let value = if r.kind == ReadingKind::Temperature {
-            format!("{:.1}", r.value)
-        } else {
-            format!("{:.0}", r.value)
+        // Whole numbers for the things that are counted (RPM, watts) and a
+        // decimal for the things that are measured — a 6.9 ms frame time
+        // rounded to 7 would hide most of what makes it interesting.
+        let value = match r.kind {
+            ReadingKind::Temperature => format!("{:.1}", r.value),
+            _ if matches!(r.unit.as_str(), "ms" | "FPS") => format!("{:.1}", r.value),
+            _ => format!("{:.0}", r.value),
         };
         println!(
             "{i:>4}  {:<width$}  {:<32} {value:>8} {}",

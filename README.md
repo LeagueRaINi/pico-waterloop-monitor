@@ -44,6 +44,8 @@ Two panels over a shared 30-minute clock, 10-second buckets, newest pinned to th
 
 CPU and GPU labels carry their trace colours, so neither graph needs a legend. Pump RPM
 turns red below 300. With no PC link the coolant half still works and the PC rows grey out.
+A thermistor that has come unplugged or shorted reads as dashes, not as the absurd
+temperature the bare divider works out to.
 
 ### The bottom header row
 

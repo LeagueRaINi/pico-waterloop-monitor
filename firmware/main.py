@@ -25,6 +25,12 @@ B       = 3435
 ADC_OVERSAMPLE = 16     # ADC reads averaged per sample
 EMA_ALPHA      = 0.25   # smoothing of the displayed coolant number
 
+# What a reading has to be inside to be believed - the same bounds the bridge
+# applies before publishing one. An open thermistor works out to about -90 C
+# and a shorted one to several hundred, and neither is a temperature.
+COOLANT_MIN_C  = -50
+COOLANT_MAX_C  = 150
+
 adc = ADC(ADC_PIN)
 
 # =========================================================
@@ -490,12 +496,17 @@ def resistance_to_celsius(r):
 
 
 def read_temperature():
-    return resistance_to_celsius(read_ntc_resistance())
+    """Coolant in celsius, or None when the divider is not reading a thermistor."""
+    celsius = resistance_to_celsius(read_ntc_resistance())
+    if celsius is None or not (COOLANT_MIN_C <= celsius <= COOLANT_MAX_C):
+        return None
+    return celsius
 
 
-# The last smoothed reading, exactly the number on the display. Module level
-# because the PC asks for it - see ?W below - and what a fan curve wants is
-# the smoothed figure, not a raw sample that jitters by a tenth either way.
+# The last smoothed reading, exactly the number on the display, or None while
+# there is not one. Module level because the PC asks for it - see ?W below -
+# and what a fan curve wants is the smoothed figure, not a raw sample that
+# jitters by a tenth either way.
 coolant_c = None
 
 # =========================================================
@@ -980,13 +991,14 @@ def draw_temperature(temp):
     """Returns True if the buffer changed and needs blitting."""
     global _last_temp_key
 
-    temp_text = "{:4.1f}".format(temp)
+    # Dashes around the decimal point, so they sit where the digits would.
+    temp_text = "--.-" if temp is None else "{:4.1f}".format(temp)
     if temp_text == _last_temp_key:
         return False
     _last_temp_key = temp_text
 
     _buf_fill(temp_buf, BG)
-    color = temp_color(temp)
+    color = STALE if temp is None else temp_color(temp)
 
     _buf_text(temp_buf, font_big, temp_text, 0, TEMP_INSET_Y,
               color, BG, TEMP_BUF_W, TEMP_BUF_H)
@@ -1592,15 +1604,21 @@ def main():
         _poll_buttons()
         _rotate_row(elapsed)
 
+        # None is a thermistor that is not there. Nothing is carried over from
+        # before it went: a number left on the display, or handed to the PC,
+        # would be a frozen one, which a fan curve cannot tell from a steady
+        # one. The PC series are still fed, so their graphs do not stop too.
         temp = read_temperature()
-        if temp is not None:
+        if temp is None:
+            shown = None
+        else:
             shown = temp if shown is None else shown + EMA_ALPHA * (temp - shown)
-            coolant_c = shown
-            accumulate(temp)
+        coolant_c = shown
+        accumulate(temp)
 
-            if not _standby and draw_temperature(shown):
-                tft.blit_buffer(temp_buf, TEMP_BUF_SCREEN_X, TEMP_BUF_SCREEN_Y,
-                                TEMP_BUF_W, TEMP_BUF_H)
+        if not _standby and draw_temperature(shown):
+            tft.blit_buffer(temp_buf, TEMP_BUF_SCREEN_X, TEMP_BUF_SCREEN_Y,
+                            TEMP_BUF_W, TEMP_BUF_H)
 
         if not _standby and draw_pc_panel():
             tft.blit_buffer(pc_buf, PC_X, PC_Y, PC_BUF_W, PC_BUF_H)

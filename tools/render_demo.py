@@ -8,8 +8,9 @@ monitor.main(), the actual main loop, on a simulated clock. Synthetic PC data
 arrives once a second, the coolant wanders, and the buttons are pressed on a
 script. A strip under the panel shows which button is held.
 
-Quiet stretches play at four times real speed; a second either side of a
-button press plays in real time, so the hold bar fills as it would by hand.
+It plays in real time, and the row is pinned by the first press and only
+handed back to the rotation by the last, so everything that changes on screen
+is a button doing it - apart from the numbers and the graphs.
 
 Usage:
     pip install pillow
@@ -31,22 +32,25 @@ BUTTON_NAMES = ("ZOOM", "SLEEP", "ROW", "WAKE")
 ZOOM, SLEEP, ROW, WAKE = range(4)
 
 # (at ms, held for ms, button). Holds run past BUTTON_HOLD_MS, as a hand
-# would; the rotation moves the bottom row every ROW_ROTATE_MS on its own.
+# would. Each mode gets a couple of seconds to be read before the next press.
 PRESSES = (
-    (3_000, 900, ZOOM),       # 15 minutes
-    (5_000, 900, ZOOM),       # 5
-    (7_000, 900, ZOOM),       # 30 seconds: the graphs visibly scroll
-    (41_000, 900, ROW),       # stop rotating: pinned to the pump
-    (43_000, 900, ROW),       # next mode, still pinned
-    (45_500, 1_200, SLEEP),   # dark
-    (48_500, 300, WAKE),      # any button wakes it
-    (50_500, 900, ZOOM),      # back to the full 30 minutes
+    (1_000, 900, ROW),        # stop rotating: pinned to the pump
+    (3_500, 900, ROW),        # FPS
+    (6_000, 900, ROW),        # low / current / high
+    (8_500, 900, ROW),        # frame time
+    (11_000, 900, ROW),       # the mouse
+    (14_000, 900, ZOOM),      # 15 minutes
+    (16_500, 900, ZOOM),      # 5
+    (19_000, 900, ZOOM),      # 30 seconds: the graphs visibly scroll
+    (25_000, 1_200, SLEEP),   # dark
+    (28_500, 300, WAKE),      # any button wakes it
+    (31_500, 900, ZOOM),      # back to the full 30 minutes
+    (34_000, 900, ROW),       # and back to rotating, which loops to the start
 )
-END_MS = 53_000
+END_MS = 37_500               # under ROW_ROTATE_MS after that, so it never rotates
 
-QUIET_STEP_MS = 1_000         # simulated time between frames when nothing happens
-QUIET_FRAME_MS = 250          # ... each shown this long: 4x
-BUSY_STEP_MS = 100            # around a press: real time
+QUIET_STEP_MS = 250           # one main-loop tick
+BUSY_STEP_MS = 100            # finer around a press, for the bar
 BUSY_BEFORE_MS = 300
 BUSY_AFTER_MS = 1_200
 
@@ -154,12 +158,12 @@ def strip(pressed):
     return im
 
 
-def snapshot(duration):
+def snapshot():
     dark = m._standby or waking[0]
     im = Image.new("RGB", (cap.w, cap.h + STRIP_H), BG)
     im.paste(Image.new("RGB", (cap.w, cap.h)) if dark else rp.screen(), (0, 0))
     im.paste(strip(held()), (0, cap.h))
-    frames.append((im.resize((im.width * SCALE, im.height * SCALE), Image.NEAREST), duration))
+    frames.append((im.resize((im.width * SCALE, im.height * SCALE), Image.NEAREST), now()))
 
 
 next_frame = [0]
@@ -173,12 +177,8 @@ def sleep_ms(ms):
         send_pc_line()
         next_line[0] += 1_000
     if now() >= next_frame[0]:
-        if busy():
-            snapshot(BUSY_STEP_MS)
-            next_frame[0] = now() + BUSY_STEP_MS
-        else:
-            snapshot(QUIET_FRAME_MS)
-            next_frame[0] = now() + QUIET_STEP_MS
+        snapshot()
+        next_frame[0] = now() + (BUSY_STEP_MS if busy() else QUIET_STEP_MS)
     if now() >= END_MS:
         raise Done
 
@@ -193,7 +193,10 @@ def leave_standby(original=m.leave_standby):
 
 
 def to_gif(out):
-    """One palette for every frame, so colours do not shift between them."""
+    """
+    One palette for every frame, so colours do not shift between them, and
+    each frame shown for as long as the simulated clock ran until the next.
+    """
     colours = set()
     for im, _ in frames:
         colours.update(c for _, c in im.getcolors(maxcolors=1 << 16))
@@ -203,8 +206,9 @@ def to_gif(out):
     flat = [v for c in sorted(colours) for v in c]
     palette.putpalette(flat + [0] * (768 - len(flat)))
     images = [im.quantize(palette=palette, dither=Image.Dither.NONE) for im, _ in frames]
+    times = [t for _, t in frames] + [END_MS]
     images[0].save(out, save_all=True, append_images=images[1:],
-                   duration=[d for _, d in frames], loop=0, optimize=True)
+                   duration=[b - a for a, b in zip(times, times[1:])], loop=0, optimize=True)
 
 
 def main():
@@ -232,8 +236,8 @@ def main():
 
     out.parent.mkdir(parents=True, exist_ok=True)
     to_gif(out)
-    seconds = sum(d for _, d in frames) / 1000
-    print(f"wrote {out}: {len(frames)} frames, {seconds:.1f} s, {out.stat().st_size // 1024} KB")
+    print(f"wrote {out}: {len(frames)} frames, {END_MS / 1000:.1f} s, "
+          f"{out.stat().st_size // 1024} KB")
 
 
 if __name__ == "__main__":

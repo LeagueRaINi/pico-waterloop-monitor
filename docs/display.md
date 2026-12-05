@@ -2,12 +2,15 @@
 
 [Documentation](README.md) · [Project README](../README.md)
 
-![The display running: coolant, CPU/GPU readout and graphs updating, the bottom row
-rotating through its modes, and the buttons zooming the graphs, pinning the row and
-putting the panel to sleep](demo.gif)
+![The display running: coolant, CPU/GPU readout and graphs updating, and the buttons
+stepping the bottom row through its modes, zooming the graphs and putting the panel to
+sleep](demo.gif)
 
-The strip under the panel shows which button is held; quiet stretches play at four times
-speed. See [The demo animation](development.md#the-demo-animation) for how it is made.
+It plays in real time. The strip under the panel shows which button is held: the row
+button pins the row and steps it through every mode, the zoom button narrows the graphs to
+30 seconds, then the panel is put to sleep and woken, and the last press hands the row back
+to the rotation. See [The demo animation](development.md#the-demo-animation) for how it is
+made.
 
 ## What it shows
 

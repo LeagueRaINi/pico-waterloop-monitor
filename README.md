@@ -6,9 +6,9 @@ power, pump RPM and frame metrics pulled from HWiNFO on the PC. The coolant read
 other way too, as an HWiNFO custom sensor, so Windows can run the radiator fans off the
 water rather than off silicon — see [Coolant temperature on the PC](docs/coolant-sensor.md).
 
-![The display running: coolant, CPU/GPU readout and graphs updating, the bottom row
-rotating through its modes, and the buttons zooming the graphs, pinning the row and
-putting the panel to sleep](docs/demo.gif)
+![The display running: coolant, CPU/GPU readout and graphs updating, and the buttons
+stepping the bottom row through its modes, zooming the graphs and putting the panel to
+sleep](docs/demo.gif)
 
 [Hardware and setup](docs/setup.md) · [Commands](docs/bridge.md#commands) ·
 [Troubleshooting](docs/troubleshooting.md) · [Documentation](docs/README.md)

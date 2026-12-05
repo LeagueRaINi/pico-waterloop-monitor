@@ -51,7 +51,7 @@ temperature the bare divider works out to.
 
 The header holds three rows and coolant, CPU and GPU are not negotiable, so the third
 takes turns rather than splitting into a fourth too small to read across the room. Left
-alone it rotates, five seconds a mode:
+alone it rotates, eight seconds a mode:
 
 ![The five bottom-row modes: pump RPM, frame rate, the low/current/high spread, frame
 time, and the mouse's DPI and battery](docs/row-modes.png)

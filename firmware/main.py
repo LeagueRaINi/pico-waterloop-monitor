@@ -103,7 +103,7 @@ SAMPLE_PERIOD   = 0.25          # ADC / big number update period
 GRAPH_PERIOD_MS = 2000          # graph panel redraw period
 PC_TIMEOUT_MS   = 8000          # no serial data for this long -> "NO DATA"
 STANDBY_AFTER_MS = 5 * 60 * 1000    # dark after this long unlinked; 0 disables
-ROW_ROTATE_MS   = 5000          # bottom row's time on each mode; 0 = button only
+ROW_ROTATE_MS   = 8000          # bottom row's time on each mode; 0 = button only
 NOTICE_MS       = 1500          # how long a word put up by a button stays up
 
 # =========================================================

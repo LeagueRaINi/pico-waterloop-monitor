@@ -1176,16 +1176,17 @@ def _draw_frame_row(y, live):
 
 def _draw_mouse_row(y, live):
     """
-    The mouse: its battery level at full size, and its DPI as a small caption
-    beside it.
+    The mouse's DPI and its battery level, both at full size, each with its
+    own unit - and no label on the row.
 
-    "MOUSE" and two full-size numbers do not fit in the row, so one of them
-    has to give - and the level is the one worth a glance from across the
-    room, since it moves and running out of it stops the mouse. The DPI only
-    changes when the button under the mouse is pressed, by the hand that is
-    then looking at this to see what it did, so it gets the small font: the
-    digits over their unit, in the 16px of the row, ending where the
-    temperatures above end.
+    There are two numbers here and a label could only name one: called "DPI",
+    the row left the battery level under the wrong heading. "MOUSE" would
+    name both, and does not fit: with it, a four-digit DPI, its unit and a
+    two-digit level come to 208 of the row's 200 pixels. Shrinking the DPI
+    to make room was tried and was too small to read on the panel. So, like
+    the low / current / high row, this one goes without: the units say which
+    number is which, and the DPI's is in the row's own colour, where a
+    label's would have been.
 
     The level sits in the column the rows above spend on watts, and is the
     one that changes colour: green while it charges, warm when it is getting
@@ -1204,16 +1205,12 @@ def _draw_mouse_row(y, live):
     else:
         batt_color = TEXT_BRIGHT
 
-    _buf_text(pc_buf, font_med, "MOUSE", 0, y,
-              STALE if dpi is None and batt is None else MOUSE_COL, BG,
-              PC_BUF_W, PC_BUF_H)
-    dpi_text = "--" if dpi is None else "{:d}".format(dpi)
-    right = PC_COL_VALUE + 4 * font_med.WIDTH
-    _buf_text(pc_buf, font_small, dpi_text,
-              right - len(dpi_text) * font_small.WIDTH, y,
+    # From the row's left edge, the unit following wherever the digits end.
+    dpi_text = NO_VALUE_4 if dpi is None else "{:d}".format(dpi)
+    _buf_text(pc_buf, font_med, dpi_text, 0, y,
               STALE if dpi is None else TEXT_BRIGHT, BG, PC_BUF_W, PC_BUF_H)
-    _buf_text(pc_buf, font_small, "DPI", right - 3 * font_small.WIDTH,
-              y + font_small.HEIGHT, STALE if dpi is None else TEXT_DIM, BG,
+    _buf_text(pc_buf, font_small, "DPI", len(dpi_text) * font_med.WIDTH + 2,
+              y + PC_UNIT_DY, STALE if dpi is None else MOUSE_COL, BG,
               PC_BUF_W, PC_BUF_H)
     _buf_text(pc_buf, font_med,
               NO_VALUE_3 if batt is None else "{:3d}".format(batt),

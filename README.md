@@ -62,7 +62,7 @@ time, and the mouse's DPI and battery](docs/row-modes.png)
 | **FPS** | Current frame rate, in the colour of whatever is limiting it, with the unit slot naming that part — `CPU` or `GPU`. Plain, and captioned `FPS`, when neither is saturated |
 | *(unlabelled)* | 1% low, current and 99th percentile. Warm / bright / dim, left to right, low to high — three full-size numbers is the whole row, which is why this one has no caption |
 | **FRAME** | Frame time in milliseconds |
-| **MOUSE** | The mouse's battery level, with its DPI as a small caption beside it, when the bridge is run with `--mouse`. The level is green while charging, warm from 20% down and red from 10% |
+| `DPI` · `%` | The mouse's DPI and battery level, when the bridge is run with `--mouse`. No label here either: each number carries its unit. The level is green while charging, warm from 20% down and red from 10% |
 
 Only modes with something to show get a turn. With nothing rendering, or PresentMon off,
 and no mouse being read, that is the pump alone, so an idle desktop never rotates onto a

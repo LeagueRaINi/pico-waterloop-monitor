@@ -41,6 +41,8 @@ jobs:
               - '.github/workflows/ci.yml'
             firmware:
               - 'firmware/**'
+              - 'firmware-src/**'
+              - 'tools/build_firmware.py'
               - 'pc/hwinfo-pico-bridge-core/src/pico/prelude.py'
               - '.github/workflows/ci.yml'
 
@@ -98,7 +100,14 @@ jobs:
       # Catches syntax errors before they reach a device that can only report
       # them over a serial console.
       - name: Compile firmware
-        run: python -m compileall -q firmware
+        run: python -m compileall -q firmware firmware-src
+
+      # The Pico runs firmware/monitor.mpy, not firmware-src/monitor.py. A
+      # source change committed without rebuilding would never reach it.
+      - name: Check monitor.mpy is built from the current source
+        run: |
+          pip install mpy-cross==1.28.0.post2
+          python tools/build_firmware.py --check
 
       # The updater's helpers run as real Python on the Pico, but only ever
       # get there as a string sent over the REPL - a syntax error would

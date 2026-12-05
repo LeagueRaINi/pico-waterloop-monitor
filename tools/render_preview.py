@@ -4,7 +4,7 @@ Render a PNG preview of the display straight from the firmware.
 
 This does not reimplement any drawing logic. It shims the handful of things
 that only exist on the Pico - `machine.Pin`/`SPI`/`ADC`, the `micropython`
-module, and the ST7789 driver's SPI transport - then imports `main.py` and
+module, and the ST7789 driver's SPI transport - then imports `monitor.py` and
 `st7789py.py` completely unmodified and drives their real functions
 (`draw_static_screen`, `draw_temperature`, `draw_pc_panel`, `draw_temp_graph`,
 `draw_power_graph`, and the ST7789 driver underneath them) with synthetic
@@ -57,7 +57,7 @@ else:
 OUT_PATH = Path(_argv[0]) if _argv else REPO_ROOT / "docs" / "preview.png"
 
 sys.path.insert(0, str(FIRMWARE_DIR / "lib"))
-sys.path.insert(0, str(FIRMWARE_DIR))
+sys.path.insert(0, str(REPO_ROOT / "firmware-src"))
 
 # =========================================================
 # ptr8/ptr16/ptr32 - MicroPython viper's pointer-cast pseudo-builtins.
@@ -85,7 +85,7 @@ builtins.uint = int
 
 def _viper(func):
     """
-    `@micropython.viper` for main.py: does the ptr8/16/32 param casting a
+    `@micropython.viper` for monitor.py: does the ptr8/16/32 param casting a
     real viper function gets from the compiler, based on the same
     annotations. Non-pointer viper functions (none in this firmware) would
     just pass through unchanged.
@@ -223,7 +223,7 @@ st7789py.ST7789._write = _captured_write
 
 import st7789.config.tft_buttons  # noqa: E402,F401  (import-safety check only)
 
-main = importlib.import_module("main")  # runs module setup, main() is guarded
+monitor = importlib.import_module("monitor")  # runs module setup, main() is guarded
 
 # =========================================================
 # Synthetic 30-minute history, shaped like a loop under load: coolant
@@ -242,67 +242,67 @@ def wander(n, lo, hi, start=None, step=0.05):
     return out
 
 
-n = main.HISTORY_POINTS
+n = monitor.HISTORY_POINTS
 cpu_hist = wander(n, 38, 84, start=45)
 gpu_hist = wander(n, 35, 78, start=42)
 loop_hist = wander(n, 24.0, 30.5, start=25.0, step=0.02)
 cpu_w_hist = wander(n, 25, 165, start=60)
 gpu_w_hist = wander(n, 20, 240, start=80)
 
-main.cpu_s.hist[:] = array("f", cpu_hist)
-main.gpu_s.hist[:] = array("f", gpu_hist)
-main.loop_s.hist[:] = array("f", loop_hist)
-main.cpu_w_s.hist[:] = array("f", cpu_w_hist)
-main.gpu_w_s.hist[:] = array("f", gpu_w_hist)
+monitor.cpu_s.hist[:] = array("f", cpu_hist)
+monitor.gpu_s.hist[:] = array("f", gpu_hist)
+monitor.loop_s.hist[:] = array("f", loop_hist)
+monitor.cpu_w_s.hist[:] = array("f", cpu_w_hist)
+monitor.gpu_w_s.hist[:] = array("f", gpu_w_hist)
 
 # The fine (30 s level) buffers aren't fed by the main loop here, so seed
 # them too - otherwise the shortest zoom level would render as empty.
-fn = main.FINE_POINTS
-main.cpu_fine.hist[:] = array("f", wander(fn, 38, 84, start=cpu_hist[-1]))
-main.gpu_fine.hist[:] = array("f", wander(fn, 35, 78, start=gpu_hist[-1]))
-main.loop_fine.hist[:] = array("f", wander(fn, 24.0, 30.5, start=loop_hist[-1], step=0.02))
-main.cpu_w_fine.hist[:] = array("f", wander(fn, 25, 165, start=cpu_w_hist[-1]))
-main.gpu_w_fine.hist[:] = array("f", wander(fn, 20, 240, start=gpu_w_hist[-1]))
+fn = monitor.FINE_POINTS
+monitor.cpu_fine.hist[:] = array("f", wander(fn, 38, 84, start=cpu_hist[-1]))
+monitor.gpu_fine.hist[:] = array("f", wander(fn, 35, 78, start=gpu_hist[-1]))
+monitor.loop_fine.hist[:] = array("f", wander(fn, 24.0, 30.5, start=loop_hist[-1], step=0.02))
+monitor.cpu_w_fine.hist[:] = array("f", wander(fn, 25, 165, start=cpu_w_hist[-1]))
+monitor.gpu_w_fine.hist[:] = array("f", wander(fn, 20, 240, start=gpu_w_hist[-1]))
 
-main.pc_cpu = cpu_hist[-1]
-main.pc_gpu = gpu_hist[-1]
-main.pc_pump = 1540
-main.pc_cpu_w = cpu_w_hist[-1]
-main.pc_gpu_w = gpu_w_hist[-1]
+monitor.pc_cpu = cpu_hist[-1]
+monitor.pc_gpu = gpu_hist[-1]
+monitor.pc_pump = 1540
+monitor.pc_cpu_w = cpu_w_hist[-1]
+monitor.pc_gpu_w = gpu_w_hist[-1]
 
 # Frame metrics for the modes the bottom row cycles through. A GPU-limited
 # game at a high refresh rate, which is the case the layout has to survive:
 # four digits in every field and both percentiles present.
-main.pc_fps = 165
-main.pc_fps_low = 98
-main.pc_fps_high = 187
-main.pc_frame_ms = 1000.0 / main.pc_fps
-main.pc_bound = "G"
+monitor.pc_fps = 165
+monitor.pc_fps_low = 98
+monitor.pc_fps_high = 187
+monitor.pc_frame_ms = 1000.0 / monitor.pc_fps
+monitor.pc_bound = "G"
 
 # And a mouse being read, so the rotation in the preview is the full one.
-main.pc_dpi = 1600
-main.pc_mouse_batt = 87
-main.pc_mouse_chg = False
-main.pc_mouse_hz = 4000
-main._row_mode = ROW_MODE
+monitor.pc_dpi = 1600
+monitor.pc_mouse_batt = 87
+monitor.pc_mouse_chg = False
+monitor.pc_mouse_hz = 4000
+monitor._row_mode = ROW_MODE
 
-main.pc_last_ms = _time.ticks_ms()
+monitor.pc_last_ms = _time.ticks_ms()
 
 # =========================================================
 # Drive exactly what main()'s loop drives, in the same order.
 # =========================================================
-main.draw_static_screen()
+monitor.draw_static_screen()
 
 shown = loop_hist[-1]
-main.draw_temperature(shown)
-main.tft.blit_buffer(main.temp_buf, main.TEMP_BUF_SCREEN_X, main.TEMP_BUF_SCREEN_Y,
-                      main.TEMP_BUF_W, main.TEMP_BUF_H)
+monitor.draw_temperature(shown)
+monitor.tft.blit_buffer(monitor.temp_buf, monitor.TEMP_BUF_SCREEN_X, monitor.TEMP_BUF_SCREEN_Y,
+                      monitor.TEMP_BUF_W, monitor.TEMP_BUF_H)
 
-main.draw_pc_panel()
-main.tft.blit_buffer(main.pc_buf, main.PC_X, main.PC_Y, main.PC_BUF_W, main.PC_BUF_H)
+monitor.draw_pc_panel()
+monitor.tft.blit_buffer(monitor.pc_buf, monitor.PC_X, monitor.PC_Y, monitor.PC_BUF_W, monitor.PC_BUF_H)
 
-main.draw_temp_graph()
-main.draw_power_graph()
+monitor.draw_temp_graph()
+monitor.draw_power_graph()
 
 # =========================================================
 # RGB565 big-endian -> PNG.

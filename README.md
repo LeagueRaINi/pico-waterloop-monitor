@@ -137,7 +137,7 @@ of any wakes the panel, and only the press after that does its own job.
 
 ## Setup
 
-**1. Flash MicroPython** — hold BOOTSEL, plug in, drop the `.uf2` from
+**1. Flash MicroPython** (1.23 or newer) — hold BOOTSEL, plug in, drop the `.uf2` from
 [micropython.org](https://micropython.org/download/) onto the `RPI-RP2` drive.
 
 **2. Get the bridge** — download the zip from the
@@ -272,11 +272,13 @@ console — or use its **Update Pico** item, which does that for you.
 
 ## Updating the firmware
 
-A full copy is ~165 KB, nearly all font tables that change roughly never, and the REPL
-takes a kilobyte per round trip. So a deploy records what it sent — sha256 and size per
-file — in `/.pico-deploy` **on the device**, and the next one uploads only what differs.
-Changing `main.py` uploads `main.py`. It lives on the Pico because the Pico is the thing
-whose contents are in question, so any machine can update any device correctly.
+A full copy is ~95 KB, mostly font tables and the display driver, which change roughly
+never, and the REPL takes a kilobyte per round trip. So a deploy records what it sent —
+sha256 and size per file — in `/.pico-deploy` **on the device**, and the next one uploads
+only what differs.
+Changing the display program uploads `monitor.mpy`. The record lives on the Pico because
+the Pico is the thing whose contents are in question, so any machine can update any device
+correctly.
 
 The record is not trusted blindly: a file must also still be the size it claims, and
 everything uploaded is hashed *by the Pico* and compared, so a truncated transfer fails
@@ -293,6 +295,18 @@ anything else on the device is left alone.
 
 > `--deploy` uses the copy compiled into the binary. When changing `firmware/`, rebuild
 > first or pass `--firmware .\firmware`.
+
+The display program's source is [`firmware-src/monitor.py`](firmware-src/monitor.py). The
+Pico runs it as `firmware/monitor.mpy`, bytecode compiled ahead of time: compiling 75 KB of
+source on the device needs more free memory, all at once, than it has left over once the
+program is running. After editing it:
+
+```bash
+pip install mpy-cross==1.28.0.post2
+python tools/build_firmware.py
+```
+
+CI fails if the committed `monitor.mpy` does not match the source.
 
 ## Wire protocol
 
@@ -350,7 +364,8 @@ A port is only written to if enumeration reports it as USB vendor ID `2E8A`, so 
 
 ## Tuning
 
-Constants at the top of [`firmware/main.py`](firmware/main.py):
+Constants at the top of [`firmware-src/monitor.py`](firmware-src/monitor.py) (rebuild
+`monitor.mpy` afterwards, as above):
 
 | | |
 | --- | --- |
@@ -365,7 +380,7 @@ Constants at the top of [`firmware/main.py`](firmware/main.py):
 
 ## Notes
 
-`firmware/` is copied to the device root verbatim, which is why the deploy script sits
+`firmware/` is copied to the device root verbatim, which is why the tools sit
 outside it. `pc/` is a Cargo workspace: `hwinfo` reads HWiNFO's shared memory on its own,
 with no dependency on anything Pico-specific, and is reusable wherever HWiNFO readings are
 wanted by themselves; `hwinfo-pico-bridge-core` is the sensor picking, sampling loop,
@@ -395,8 +410,8 @@ The firmware's drawing primitives are `@micropython.viper`, and allocate nothing
 Buffers are RGB565 big-endian while the RP2040 is little-endian, so a pixel is one 16-bit
 store of a byte-swapped value.
 
-Fonts under `firmware/lib/st7789/romfonts/` were trimmed to the three sizes `main.py`
-imports; the full set is at
+Fonts under `firmware/lib/st7789/romfonts/` were trimmed to the three sizes `monitor.py`
+imports, and to printable ASCII; the full set is at
 [russhughes/st7789py_mpy](https://github.com/russhughes/st7789py_mpy).
 
 ## Licence

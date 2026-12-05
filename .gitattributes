@@ -2,10 +2,12 @@
 # and sends it to the device, so a checkout must not vary by platform.
 * text=auto eol=lf
 
-# Images are binary - never line-ending normalise them.
+# Images and compiled bytecode are binary - never line-ending normalise them.
 *.jpg -text
 *.jpeg -text
 *.png -text
+*.gif -text
+*.mpy binary linguist-generated=true
 
 # Fonts are generated tables; keep diffs out of the way.
 firmware/lib/st7789/romfonts/*.py linguist-generated=true

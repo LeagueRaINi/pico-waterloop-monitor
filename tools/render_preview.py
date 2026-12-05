@@ -21,8 +21,9 @@ Usage:
     python tools/render_preview.py [output.png] [--row MODE]
 
 `--row` picks what the bottom header row shows - `pump` (the default, and
-what the README's preview carries), `fps`, `range` or `frame` - so the modes
-that need a game running can be checked without one.
+what the README's preview carries), `fps`, `range`, `frame` or `mouse` - so
+the modes that need a game running, or a particular mouse, can be checked
+without one.
 
 Run this after any display-related change instead of hand-checking layout
 on hardware, and after any change worth showing in the README.
@@ -43,7 +44,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 FIRMWARE_DIR = REPO_ROOT / "firmware"
-_ROW_NAMES = ("pump", "fps", "range", "frame")
+_ROW_NAMES = ("pump", "fps", "range", "frame", "mouse")
 
 _argv = sys.argv[1:]
 if "--row" in _argv:
@@ -277,6 +278,11 @@ main.pc_fps_low = 98
 main.pc_fps_high = 187
 main.pc_frame_ms = 1000.0 / main.pc_fps
 main.pc_bound = "G"
+
+# And a mouse being read, so the rotation in the preview is the full one.
+main.pc_dpi = 1600
+main.pc_mouse_batt = 87
+main.pc_mouse_chg = False
 main._row_mode = ROW_MODE
 
 main.pc_last_ms = _time.ticks_ms()

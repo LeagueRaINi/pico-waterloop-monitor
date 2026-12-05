@@ -53,8 +53,8 @@ The header holds three rows and coolant, CPU and GPU are not negotiable, so the 
 takes turns rather than splitting into a fourth too small to read across the room. Left
 alone it rotates, five seconds a mode:
 
-![The four bottom-row modes: pump RPM, frame rate, the low/current/high spread, and frame
-time](docs/row-modes.png)
+![The five bottom-row modes: pump RPM, frame rate, the low/current/high spread, frame
+time, and the mouse's DPI and battery](docs/row-modes.png)
 
 | | |
 | --- | --- |
@@ -62,18 +62,19 @@ time](docs/row-modes.png)
 | **FPS** | Current frame rate, in the colour of whatever is limiting it, with the unit slot naming that part — `CPU` or `GPU`. Plain, and captioned `FPS`, when neither is saturated |
 | *(unlabelled)* | 1% low, current and 99th percentile. Warm / bright / dim, left to right, low to high — three full-size numbers is the whole row, which is why this one has no caption |
 | **FRAME** | Frame time in milliseconds |
+| **MOUSE** | The mouse's battery level, with its DPI as a small caption beside it, when the bridge is run with `--mouse`. The level is green while charging, warm from 20% down and red from 10% |
 
 Only modes with something to show get a turn. With nothing rendering, or PresentMon off,
-that is the pump alone, so an idle desktop never rotates onto a row of dashes — and a
-game that is closed mid-turn gives the row back at once. A stalled pump holds the row
-for as long as it stays stalled, since an alarm that is rotated out of sight three
-quarters of the time is not much of one.
+and no mouse being read, that is the pump alone, so an idle desktop never rotates onto a
+row of dashes — and a game that is closed mid-turn gives the row back at once. A stalled
+pump holds the row for as long as it stays stalled, since an alarm that is rotated out of
+sight most of the time is not much of one.
 
 One of the top buttons takes over: the first press pins the row to the pump, each press
 after that steps to the next mode, and the press after the last hands it back to the
 rotation — which the display says, `ROTATING` across the middle of the screen for a
-moment, since going back to it need not change what the row is showing. A pinned frame
-mode shows dashes when nothing is rendering.
+moment, since going back to it need not change what the row is showing. A pinned mode
+shows dashes when it has nothing to show.
 
 The frame metrics come from HWiNFO's PresentMon capture, which publishes one sensor per
 presenting process. The bridge reports whichever is actually driving the GPU — per-frame
@@ -89,6 +90,20 @@ One caveat, shared with every tool built on these counters: PresentMon charges t
 between frames of a *capped* application to CPU busy time rather than to a wait, so a
 vsynced 60 fps app reads as CPU-limited. Nothing in the data tells that apart from a real
 CPU limit. It is right where it matters — an application rendering as fast as it can.
+
+The mouse row is the mouse in your hand: the DPI of the stage in use and the battery level,
+read by the bridge when it is run with `--mouse`. Neither is something HWiNFO or Windows
+knows — a 2.4 GHz receiver is not a Bluetooth device with a battery service, and nothing
+standard says what a DPI setting is — so the bridge speaks the mouse's own HID protocol,
+and only ever to ask: nothing it sends changes a setting. A mouse that has gone to sleep
+stops answering, and the row drops out of the rotation until it is moved again.
+
+The one mouse supported so far is the G-Wolves HSK Pro. It has been run through its 4K
+receiver; its 8K receiver and its cable are listed on the strength of G-Wolves' own
+configuration and are untested, which the bridge's log says when it finds one. The
+protocol is as documented by [OpenMouse](https://github.com/OpenMouse-Project/mouse-protocol).
+A mouse is one table row where its protocol is already spoken and one file where it is
+not — see [`mouse/`](pc/hwinfo-pico-bridge-core/src/mouse/mod.rs).
 
 After five minutes without PC data the panel goes dark — the backlight is what ages here
 and most of what the board draws. Sampling carries on while it is off, so waking shows a
@@ -237,6 +252,7 @@ options only.
 | `--port COMn` `--interval <secs>` `--dry-run` `--force` | |
 | `--coolant-sensor` | Publish the Pico's coolant reading to HWiNFO as a custom sensor |
 | `--coolant-failsafe <C>` `--no-coolant-failsafe` | What that sensor says when the reading is lost |
+| `--mouse` | Read a supported mouse's DPI and battery level, for the bottom row |
 | `--install` `--uninstall` `--status` | Start-at-login registration |
 | `-V` | Which build this is |
 | `--deploy` `--deploy-list` `--deploy-reset` | Firmware on the device |
@@ -282,15 +298,17 @@ After 8 seconds of silence the display greys the PC rows and breaks the graph li
 than inventing values.
 
 ```
-T,<cpu>,<gpu>,<pump>,<cpuW>,<gpuW>,<fps>,<low>,<high>,<frameMs>,<bound>\n
+T,<cpu>,<gpu>,<pump>,<cpuW>,<gpuW>,<fps>,<low>,<high>,<frameMs>,<bound>,<dpi>,<mouseBatt>,<mouseChg>\n
 
-e.g.  T,64.5,71.0,1532,142,318,144,98,171,6.9,G
+e.g.  T,64.5,71.0,1532,142,318,144,98,171,6.9,G,1600,87,-
       T,64.5,71.0,1532,142,318                  (an older bridge; frame modes show dashes)
 ```
 
-`<bound>` is `C`, `G` or `-` for which of the two is limiting the frame rate. The five
-frame fields were appended rather than inserted, which is what lets a display running
-older firmware go on working against a bridge that has learned to send more.
+`<bound>` is `C`, `G` or `-` for which of the two is limiting the frame rate. `<dpi>` and
+`<mouseBatt>` are the mouse's DPI and battery percentage, and `<mouseChg>` is `C` while it
+is charging; all three are `-` unless the bridge is reading a mouse. Every field after
+`<gpuW>` was appended rather than inserted, which is what lets a display running older
+firmware go on working against a bridge that has learned to send more.
 
 Two questions go the other way, on the same link. The updater asks the first, so that an
 update with nothing to send does not have to stop the display to discover that; the
@@ -320,6 +338,7 @@ keeps the link silent for a bridge that does not want it.
 | `the Pico is not answering ?W` | Firmware older than the question. `--deploy` this build's |
 | The frame modes always show `--` | Nothing is presenting, or HWiNFO's PresentMon capture is off. `--list` shows a `PresentMon [...]` sensor per process when it is on |
 | The frame modes follow the wrong program | Something else is using more GPU than the game. Pin it with `--fps <name>` |
+| The mouse row never appears | The bridge is running without `--mouse`, the mouse is asleep, or it is not a supported one. The console build's log names the mouse it found |
 
 A port is only written to if enumeration reports it as USB vendor ID `2E8A`, so a wrong
 `--port` cannot spray text at whatever else owns it. `--force` overrides.
@@ -333,6 +352,7 @@ Constants at the top of [`firmware/main.py`](firmware/main.py):
 | `WINDOW_SECONDS` `HISTORY_POINTS` | Graph timeframe, and points across it |
 | `SAMPLE_PERIOD` `GRAPH_PERIOD_MS` | ADC and redraw periods |
 | `PC_TIMEOUT_MS` `PUMP_MIN_RPM` | Staleness cutoff, and the RPM below which the pump reads red |
+| `MOUSE_BATT_LOW` `MOUSE_BATT_CRIT` | Battery percentages at which the mouse's level turns warm, then red |
 | `ROW_ROTATE_MS` `ROW_ROTATION` | How long the bottom header row spends on each mode (`0`: only the button moves it), and which modes it rotates through, in order |
 | `STANDBY_AFTER_MS` | Unlinked time before the panel goes dark; `0` keeps it lit |
 | `B` `R0` `R_FIXED` | Thermistor calibration |
@@ -345,7 +365,7 @@ with no dependency on anything Pico-specific, and is reusable wherever HWiNFO re
 wanted by themselves; `hwinfo-pico-bridge-core` is the sensor picking, sampling loop,
 serial transport and firmware updater the two front ends share; `hwinfo-pico-bridge` and
 `hwinfo-pico-bridge-tray` are just their thin `main.rs`. The bridge leans on mainstream
-crates (`serialport`, `tray-icon`, `winreg`, `sha2`, `base64`, `memchr`, `walkdir`,
+crates (`serialport`, `hidapi`, `tray-icon`, `winreg`, `sha2`, `base64`, `memchr`, `walkdir`,
 `windows-sys`); the exception is [`hwinfo`](pc/hwinfo/src/lib.rs), which walks HWiNFO's
 shared memory directly because HWiNFO exposes a raw layout rather than an API. That block
 is *packed*, not MSVC-aligned as the published headers suggest, so it strides by the

@@ -58,6 +58,8 @@ GPU_COL    = st7789.color565(150, 130, 255)
 # The frame-metric rows. A colour of their own, so a glance at the bottom row
 # says whether it is showing the loop or the game without reading the label.
 FPS_COL    = st7789.color565(140, 220, 130)
+# The mouse row: neither the loop nor the game, so a colour that is neither's.
+MOUSE_COL  = st7789.color565(235, 130, 200)
 # Muted variants for the temperature panel, where coolant is the subject and
 # the silicon is context. On the power panel they are the subject, so they
 # keep their full-strength colours there.
@@ -146,6 +148,8 @@ PC_COL_PUMP_UNIT   = 176
 PC_UNIT_DY         = 4          # centres the 8px unit against the 16px value
 PC_ROW_Y           = (0, 21, 42)
 PUMP_MIN_RPM       = 300        # below this the pump is considered stalled
+MOUSE_BATT_LOW     = 20         # percent: at or below this the level turns warm
+MOUSE_BATT_CRIT    = 10         # and at or below this, red
 
 # The bottom row cycles (see ROW_PUMP and friends). Every mode right-aligns on
 # the same 200px edge the two rows above do, so the column does not jump as it
@@ -261,6 +265,12 @@ pc_fps_low   = None    # 1% low
 pc_fps_high  = None    # 99th percentile
 pc_frame_ms  = None    # frame time, milliseconds
 pc_bound     = None    # "C" or "G": which of the two is holding frames back
+# What the mouse says about itself, when the bridge is asking one. None when
+# it is not, or the mouse is asleep - which is most of the time nobody is at
+# the desk.
+pc_dpi        = None   # DPI of the stage in use
+pc_mouse_batt = None   # battery, percent
+pc_mouse_chg  = False  # on its cable, charging
 pc_last_ms   = None
 
 # =========================================================
@@ -510,18 +520,23 @@ coolant_c = None
 # MicroPython exposes that USB port as a serial console.  While this script is
 # running it owns stdin, so the PC-side bridge can just write lines to it:
 #
-#     T,<cpu>,<gpu>,<pump>,<cpuW>,<gpuW>,<fps>,<low>,<high>,<frameMs>,<bound>\n
-#         e.g.  "T,64.5,71.0,1532,142,318,144,98,171,6.9,G"
+#     T,<cpu>,<gpu>,<pump>,<cpuW>,<gpuW>,<fps>,<low>,<high>,<frameMs>,<bound>,
+#       <dpi>,<mouseBatt>,<mouseChg>\n
+#         e.g.  "T,64.5,71.0,1532,142,318,144,98,171,6.9,G,1600,87,-"
 #               "T,-,71.0,-,-,318"
 #
 # CPU and GPU are hotspot temperatures, pump is RPM off the CPU fan header,
 # and the next two are CPU package power and GPU board power in watts.
 #
-# The rest are frame metrics for whatever is rendering on the PC, which the
-# bottom row of the header cycles through: the current frame rate, its 1% low
-# and 99th percentile, the frame time in milliseconds, and "C" or "G" for
-# which of the two is holding frames back ("-" for neither, which is what a
-# frame cap or vsync looks like).
+# The next five are frame metrics for whatever is rendering on the PC, which
+# the bottom row of the header takes turns between: the current frame rate,
+# its 1% low and 99th percentile, the frame time in milliseconds, and "C" or
+# "G" for which of the two is holding frames back ("-" for neither, which is
+# what a frame cap or vsync looks like).
+#
+# The last three are the mouse, from a bridge that has been asked to read
+# one: the DPI in use, the battery level in percent, and "C" while it is
+# charging.
 #
 # "-" (or anything unparsable) means that sensor is unavailable.  Trailing
 # fields may be missing entirely, so an older bridge still works - one that
@@ -545,7 +560,7 @@ coolant_c = None
 DEPLOY_RECORD = "/.pico-deploy"
 
 # The longest line the bridge can send, with room to spare: every field at its
-# widest comes to 52 characters. Anything longer is treated as a runaway and
+# widest comes to 64 characters. Anything longer is treated as a runaway and
 # dropped to resync, so this has to grow whenever the protocol does.
 RX_LINE_MAX = 96
 
@@ -636,6 +651,7 @@ def _handle_query(line):
 def _handle_line(line):
     global pc_cpu, pc_gpu, pc_pump, pc_cpu_w, pc_gpu_w, pc_last_ms, _idle_ms
     global pc_fps, pc_fps_low, pc_fps_high, pc_frame_ms, pc_bound
+    global pc_dpi, pc_mouse_batt, pc_mouse_chg
     if line[:1] == "?":
         _handle_query(line)
         return
@@ -652,6 +668,9 @@ def _handle_line(line):
     pc_fps_high = _parse_field(parts, 8, 0, 9999)
     pc_frame_ms = _parse_field(parts, 9, 0, 1000)
     pc_bound = _parse_flag(parts, 10, ("C", "G"))
+    pc_dpi = _parse_field(parts, 11, 1, 99999)
+    pc_mouse_batt = _parse_field(parts, 12, 0, 100)
+    pc_mouse_chg = _parse_flag(parts, 13, ("C",)) is not None
     pc_last_ms = time.ticks_ms()
     _idle_ms = 0
 
@@ -735,9 +754,9 @@ _idle_ms = 0
 _zoom_level = 0   # index into ZOOM_LEVELS/ZOOM_POINTS/ZOOM_LABELS; 0 = full window
 
 # What the bottom header row is showing. The pump is the one the loop cares
-# about; the other three are the same row spent on the PC's frame metrics
+# about; the next three are the same row spent on the PC's frame metrics
 # instead, for when the interesting question is what the machine is doing
-# rather than how warm the water is.
+# rather than how warm the water is; and the last is the mouse in the hand.
 #
 # One row rather than a fourth: at 16px a row the header holds three, and
 # coolant, CPU and GPU are not negotiable. Taking turns keeps every mode
@@ -751,12 +770,13 @@ ROW_PUMP      = 0   # pump RPM
 ROW_FPS       = 1   # current frame rate, and what is limiting it
 ROW_FPS_RANGE = 2   # 1% low / current / 99th percentile
 ROW_FRAME     = 3   # frame time in milliseconds
+ROW_MOUSE     = 4   # mouse DPI and battery level
 
 # What the row steps through by itself, in this order, ROW_ROTATE_MS apiece.
-# A mode with nothing to show is passed over, so with no game running this is
-# the pump and nothing else - see _rotate_row. The button reaches every mode
-# whatever is listed here.
-ROW_ROTATION = (ROW_PUMP, ROW_FPS, ROW_FPS_RANGE, ROW_FRAME)
+# A mode with nothing to show is passed over, so with no game running and no
+# mouse being read this is the pump and nothing else - see _rotate_row. The
+# button reaches every mode whatever is listed here.
+ROW_ROTATION = (ROW_PUMP, ROW_FPS, ROW_FPS_RANGE, ROW_FRAME, ROW_MOUSE)
 
 # Rotating by itself, or pinned to one mode by the button.
 _row_auto = ROW_ROTATE_MS > 0
@@ -905,6 +925,8 @@ def _row_has_data(mode):
         return pc_fps is not None
     if mode == ROW_FPS_RANGE:
         return pc_fps_low is not None or pc_fps_high is not None
+    if mode == ROW_MOUSE:
+        return pc_dpi is not None or pc_mouse_batt is not None
     return pc_frame_ms is not None
 
 
@@ -934,10 +956,11 @@ def _rotate_row(elapsed_ms):
     One tick of the bottom row rotating by itself; nothing while it is pinned.
 
     A mode gets ROW_ROTATE_MS and then the next one with something to show
-    does. One that loses its data mid-turn - the game was closed - gives way
-    at once rather than sitting on dashes until its time is up, and because
-    the frame modes are passed over while nothing is rendering, an idle
-    desktop is left showing the pump, exactly as it did before any of this.
+    does. One that loses its data mid-turn - the game was closed, the mouse
+    went to sleep - gives way at once rather than sitting on dashes until its
+    time is up. Passing those over is also what leaves a desktop with nothing
+    rendering and nobody at the mouse showing the pump, exactly as it did
+    before any of this.
 
     A stalled pump holds the row for as long as it lasts. It is the one
     failure on this display that matters, and an alarm that spends three
@@ -1151,7 +1174,56 @@ def _draw_frame_row(y, live):
             value_x=PC_COL_FRAME, unit_x=PC_COL_FRAME_UNIT)
 
 
-_ROW_DRAW = (_draw_pump_row, _draw_fps_row, _draw_fps_range_row, _draw_frame_row)
+def _draw_mouse_row(y, live):
+    """
+    The mouse: its battery level at full size, and its DPI as a small caption
+    beside it.
+
+    "MOUSE" and two full-size numbers do not fit in the row, so one of them
+    has to give - and the level is the one worth a glance from across the
+    room, since it moves and running out of it stops the mouse. The DPI only
+    changes when the button under the mouse is pressed, by the hand that is
+    then looking at this to see what it did, so it gets the small font: the
+    digits over their unit, in the 16px of the row, ending where the
+    temperatures above end.
+
+    The level sits in the column the rows above spend on watts, and is the
+    one that changes colour: green while it charges, warm when it is getting
+    low and red when the mouse is about to stop.
+    """
+    dpi = _int_or_none(pc_dpi) if live else None
+    batt = _int_or_none(pc_mouse_batt) if live else None
+    if batt is None:
+        batt_color = STALE
+    elif pc_mouse_chg:
+        batt_color = NORMAL
+    elif batt <= MOUSE_BATT_CRIT:
+        batt_color = CRIT
+    elif batt <= MOUSE_BATT_LOW:
+        batt_color = HOT
+    else:
+        batt_color = TEXT_BRIGHT
+
+    _buf_text(pc_buf, font_med, "MOUSE", 0, y,
+              STALE if dpi is None and batt is None else MOUSE_COL, BG,
+              PC_BUF_W, PC_BUF_H)
+    dpi_text = "--" if dpi is None else "{:d}".format(dpi)
+    right = PC_COL_VALUE + 4 * font_med.WIDTH
+    _buf_text(pc_buf, font_small, dpi_text,
+              right - len(dpi_text) * font_small.WIDTH, y,
+              STALE if dpi is None else TEXT_BRIGHT, BG, PC_BUF_W, PC_BUF_H)
+    _buf_text(pc_buf, font_small, "DPI", right - 3 * font_small.WIDTH,
+              y + font_small.HEIGHT, STALE if dpi is None else TEXT_DIM, BG,
+              PC_BUF_W, PC_BUF_H)
+    _buf_text(pc_buf, font_med,
+              NO_VALUE_3 if batt is None else "{:3d}".format(batt),
+              PC_COL_WATTS, y, batt_color, BG, PC_BUF_W, PC_BUF_H)
+    _buf_text(pc_buf, font_small, "%", PC_COL_WATTS_UNIT, y + PC_UNIT_DY,
+              batt_color, BG, PC_BUF_W, PC_BUF_H)
+
+
+_ROW_DRAW = (_draw_pump_row, _draw_fps_row, _draw_fps_range_row, _draw_frame_row,
+             _draw_mouse_row)
 
 
 def draw_pc_panel():
@@ -1169,8 +1241,10 @@ def draw_pc_panel():
     elif _row_mode == ROW_FPS_RANGE:
         bottom = (_int_or_none(pc_fps_low), _int_or_none(pc_fps),
                   _int_or_none(pc_fps_high))
-    else:
+    elif _row_mode == ROW_FRAME:
         bottom = (None if pc_frame_ms is None else round(pc_frame_ms, 1),)
+    else:
+        bottom = (_int_or_none(pc_dpi), _int_or_none(pc_mouse_batt), pc_mouse_chg)
 
     key = (live, _row_mode,
            None if pc_cpu is None else int(pc_cpu),

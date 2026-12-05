@@ -69,11 +69,11 @@ game that is closed mid-turn gives the row back at once. A stalled pump holds th
 for as long as it stays stalled, since an alarm that is rotated out of sight three
 quarters of the time is not much of one.
 
-The pips above the row's right edge are one per mode, the lit one being the mode on
-screen. They are only there while the row is rotating by itself. One of the top buttons
-takes over: the first press pins the row to the pump, each press after that steps to
-the next mode, and the press after the last hands it back to the rotation — no pips
-means pinned. A pinned frame mode shows dashes when nothing is rendering.
+One of the top buttons takes over: the first press pins the row to the pump, each press
+after that steps to the next mode, and the press after the last hands it back to the
+rotation — which the display says, `ROTATING` across the middle of the screen for a
+moment, since going back to it need not change what the row is showing. A pinned frame
+mode shows dashes when nothing is rendering.
 
 The frame metrics come from HWiNFO's PresentMon capture, which publishes one sensor per
 presenting process. The bridge reports whichever is actually driving the GPU — per-frame

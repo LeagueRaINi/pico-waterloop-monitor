@@ -102,6 +102,7 @@ GRAPH_PERIOD_MS = 2000          # graph panel redraw period
 PC_TIMEOUT_MS   = 8000          # no serial data for this long -> "NO DATA"
 STANDBY_AFTER_MS = 5 * 60 * 1000    # dark after this long unlinked; 0 disables
 ROW_ROTATE_MS   = 5000          # bottom row's time on each mode; 0 = button only
+NOTICE_MS       = 1500          # how long a word put up by a button stays up
 
 # =========================================================
 # LAYOUT (320 x 240)
@@ -160,13 +161,6 @@ PC_COL_FRAME_UNIT  = 184
 # why that mode has no label. See _draw_fps_range_row.
 PC_COL_RANGE       = 0
 PC_RANGE_STEP      = 68         # 4 characters, plus 4px of air
-# One pip per mode the bottom row rotates through, in the 5px gap above it,
-# the one on screen lit. Drawn only while the row is rotating by itself, so
-# they are also what says that it is: a row pinned by the button has none.
-PC_PIP_Y           = 38
-PC_PIP_W           = 6
-PC_PIP_H           = 2
-PC_PIP_STEP        = 9          # a pip, plus 3px of air
 
 GRAPH_X            = 8          # matches the coolant number's left edge
 GRAPH_W            = 304        # both margins are 8px, same as the PC panel's right edge
@@ -772,6 +766,10 @@ _row_slot = 0       # where in ROW_ROTATION the rotation has got to
 # measured against ticks_ms, for the reason _idle_ms is.
 _row_dwell_ms = 0
 
+# Time left on the notice across the middle of the screen, if one is up - see
+# _show_notice. Counted down by the main loop, like the others.
+_notice_ms = 0
+
 # Set when standby was entered by the sleep-now button rather than the idle
 # timeout - see leave_standby's use of it below.
 _manual_sleep = False
@@ -807,7 +805,8 @@ def _debounce_buttons():
 
 
 def enter_standby(manual=False):
-    global _standby, _manual_sleep
+    global _standby, _manual_sleep, _notice_ms
+    _notice_ms = 0
     _standby = True
     _manual_sleep = manual
     # Backlight first: the panel may show anything on its way into sleep, and
@@ -833,14 +832,36 @@ def leave_standby():
         tft.backlight.value(1)
 
 
+def _show_notice(text):
+    """
+    A word across the middle of the screen for a moment, for a button press
+    whose effect is otherwise invisible - the row going back to rotating by
+    itself looks, right then, exactly like the row not having changed.
+
+    Drawn straight onto the panel, inside the temperature graph, and not
+    cleaned up: the main loop holds the graphs still while it is up and
+    redraws them the moment it is over, which puts back everything under it.
+    """
+    global _notice_ms
+    w = len(text) * font_big.WIDTH + 16
+    h = font_big.HEIGHT + 12
+    x = (W - w) // 2
+    y = G1_Y + (G1_H - h) // 2
+    tft.fill_rect(x, y, w, h, BG)
+    tft.rect(x, y, w, h, TEXT_DIM)
+    tft.text(font_big, text, x + 8, y + 6, TEXT_BRIGHT, BG)
+    _notice_ms = NOTICE_MS
+
+
 def _cycle_zoom():
     """
     Step to the next window in ZOOM_LEVELS, wrapping back to the full one,
     and redraw right away - the point of a button for this is that it
     reacts now, not up to GRAPH_PERIOD_MS later.
     """
-    global _zoom_level
+    global _zoom_level, _notice_ms
     _zoom_level = (_zoom_level + 1) % len(ZOOM_LEVELS)
+    _notice_ms = 0                    # the redraw below is about to cover it
     _push_live()
     try:
         draw_temp_graph()
@@ -854,7 +875,12 @@ def _cycle_row_mode():
     The row button: from rotating, to pinned on each mode in turn, and back
     to rotating. With rotation switched off it only steps and wraps.
 
-    Nothing is redrawn here: `_row_mode` is part of `draw_pc_panel`'s cache
+    Going back into rotation is said in words, because it need not change
+    what the row is showing: the rotation starts on the pump, which may be
+    where the row already was. Anything else the button does shows itself,
+    and a row that has not just said it is rotating is a pinned one.
+
+    The row is not redrawn here: `_row_mode` is part of `draw_pc_panel`'s cache
     key, so the panel is already going to notice on this same tick of the main
     loop - which runs `draw_pc_panel` a few lines after this. The graphs, which
     _cycle_zoom does have to force, are on a slower timer of their own.
@@ -868,6 +894,7 @@ def _cycle_row_mode():
     else:
         _row_auto = True
         _show_next_row(-1)
+        _show_notice("ROTATING")
 
 
 def _row_has_data(mode):
@@ -1145,7 +1172,7 @@ def draw_pc_panel():
     else:
         bottom = (None if pc_frame_ms is None else round(pc_frame_ms, 1),)
 
-    key = (live, _row_mode, _row_auto,
+    key = (live, _row_mode,
            None if pc_cpu is None else int(pc_cpu),
            None if pc_gpu is None else int(pc_gpu),
            None if pc_cpu_w is None else int(pc_cpu_w),
@@ -1169,14 +1196,6 @@ def draw_pc_panel():
             _pc_row(label, y, STALE, NO_VALUE_4, STALE, "C", NO_VALUE_3, STALE)
 
     _ROW_DRAW[_row_mode](PC_ROW_Y[2], live)
-    if _row_auto:
-        x = PC_BUF_W - len(ROW_ROTATION) * PC_PIP_STEP + PC_PIP_STEP - PC_PIP_W
-        for mode in ROW_ROTATION:
-            color = TEXT_DIM if mode == _row_mode else GRID
-            for dy in range(PC_PIP_H):
-                _buf_hline(pc_buf, x, PC_PIP_Y + dy, PC_PIP_W, color,
-                           PC_BUF_W, PC_BUF_H)
-            x += PC_PIP_STEP
     return True
 
 # =========================================================
@@ -1579,7 +1598,7 @@ def _pop_live():
 # MAIN
 # =========================================================
 def main():
-    global _idle_ms, coolant_c
+    global _idle_ms, _notice_ms, coolant_c
 
     draw_static_screen()
 
@@ -1600,6 +1619,12 @@ def main():
         elapsed = time.ticks_diff(now, last_tick)
         _idle_ms += elapsed
         last_tick = now
+
+        # Before the buttons are looked at, so that a notice one of them puts
+        # up this tick gets its whole time.
+        notice_up = _notice_ms > 0
+        if notice_up:
+            _notice_ms -= elapsed
 
         _poll_buttons()
         _rotate_row(elapsed)
@@ -1636,9 +1661,12 @@ def main():
             if time.ticks_diff(now, next_fine_bucket_ms) >= 0:   # fell behind
                 next_fine_bucket_ms = time.ticks_add(now, FINE_BUCKET_MS)
         # The timer is advanced even while dark, so it cannot fall so far
-        # behind that ticks_diff stops meaning anything.
-        if time.ticks_diff(now, next_graph_ms) >= 0:
-            if not _standby:
+        # behind that ticks_diff stops meaning anything. A notice sits on top
+        # of the temperature graph, so the graphs wait for it - and are drawn
+        # the moment it is over, on time or not, since that is what clears it.
+        if (time.ticks_diff(now, next_graph_ms) >= 0
+                or (notice_up and _notice_ms <= 0)):
+            if not _standby and _notice_ms <= 0:
                 _push_live()
                 try:
                     draw_temp_graph()

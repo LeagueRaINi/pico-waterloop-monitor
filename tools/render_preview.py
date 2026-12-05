@@ -18,13 +18,11 @@ its desktop-only Pillow dependency - is not firmware.
 
 Usage:
     pip install pillow
-    python tools/render_preview.py [output.png] [--row MODE] [--pinned]
+    python tools/render_preview.py [output.png] [--row MODE]
 
 `--row` picks what the bottom header row shows - `pump` (the default, and
 what the README's preview carries), `fps`, `range` or `frame` - so the modes
-that need a game running can be checked without one. It is drawn as the
-device shows it while rotating by itself, pips and all; `--pinned` draws it
-as it looks once the button has pinned it to that mode instead.
+that need a game running can be checked without one.
 
 Run this after any display-related change instead of hand-checking layout
 on hardware, and after any change worth showing in the README.
@@ -54,10 +52,6 @@ if "--row" in _argv:
     del _argv[_at:_at + 2]
 else:
     ROW_MODE = 0
-
-PINNED = "--pinned" in _argv
-if PINNED:
-    _argv.remove("--pinned")
 
 OUT_PATH = Path(_argv[0]) if _argv else REPO_ROOT / "docs" / "preview.png"
 
@@ -284,7 +278,6 @@ main.pc_fps_high = 187
 main.pc_frame_ms = 1000.0 / main.pc_fps
 main.pc_bound = "G"
 main._row_mode = ROW_MODE
-main._row_auto = not PINNED and main.ROW_ROTATE_MS > 0
 
 main.pc_last_ms = _time.ticks_ms()
 

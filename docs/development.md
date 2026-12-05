@@ -34,11 +34,12 @@ the loop to confirm it has let go of the port before anything else opens it.
 
 ## Firmware
 
-The display program's source is [`firmware-src/monitor.py`](../firmware-src/monitor.py).
-The Pico runs it as `firmware/monitor.mpy`, bytecode compiled ahead of time, which
-`firmware/main.py` imports: compiling 75 KB of source on the device needs more free
-memory, all at once, than it has left over once the program is running. After editing
-it:
+The display program's source is [`firmware-src/`](../firmware-src/): `monitor.py` is the
+main loop, and the top of it lists what each of the other modules does. The Pico runs
+each module as `firmware/<name>.mpy`, bytecode compiled ahead of time, and
+`firmware/main.py` imports `monitor`: compiling 75 KB of source on the device needs more
+free memory, all at once, than it has left over once the program is running. After
+editing it:
 
 ```bash
 pip install mpy-cross==1.28.0.post2
@@ -46,14 +47,14 @@ python tools/build_firmware.py
 ```
 
 The compiler is pinned so the same source always gives the same bytes, and CI fails if
-the committed `monitor.mpy` does not match the source. Its output loads on MicroPython
-1.23 and newer.
+a committed `.mpy` does not match its source, or has no source left. Its output loads on
+MicroPython 1.23 and newer.
 
 The firmware's drawing primitives are `@micropython.viper`, and allocate nothing per call.
 Buffers are RGB565 big-endian while the RP2040 is little-endian, so a pixel is one 16-bit
 store of a byte-swapped value.
 
-Fonts under `firmware/lib/st7789/romfonts/` were trimmed to the three sizes `monitor.py`
+Fonts under `firmware/lib/st7789/romfonts/` were trimmed to the three sizes `screen.py`
 imports, and to printable ASCII; the full set is at
 [russhughes/st7789py_mpy](https://github.com/russhughes/st7789py_mpy).
 

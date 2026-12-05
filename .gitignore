@@ -5,9 +5,9 @@
 __pycache__/
 *.pyc
 *.mpy
-# ...except the display program, which the bridge embeds and the Pico runs:
-# built by tools/build_firmware.py, and checked against its source by CI.
-!/firmware/monitor.mpy
+# ...except the display program's modules, which the bridge embeds and the Pico
+# runs: built by tools/build_firmware.py, and checked against their source by CI.
+!/firmware/*.mpy
 
 # Editors and OS
 .vscode/

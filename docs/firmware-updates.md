@@ -8,9 +8,9 @@ options that change how are listed under [Commands](bridge.md#commands).
 A full copy is ~95 KB, mostly font tables and the display driver, which change roughly
 never, and the REPL takes a kilobyte per round trip. So a deploy records what it sent —
 sha256 and size per file — in `/.pico-deploy` **on the device**, and the next one uploads
-only what differs. Changing the display program uploads `monitor.mpy`. The record lives on
-the Pico because the Pico is the thing whose contents are in question, so any machine can
-update any device correctly.
+only what differs. Changing the display program uploads the `.mpy` modules that changed.
+The record lives on the Pico because the Pico is the thing whose contents are in
+question, so any machine can update any device correctly.
 
 The record is not trusted blindly: a file must also still be the size it claims, and
 everything uploaded is hashed *by the Pico* and compared, so a truncated transfer fails

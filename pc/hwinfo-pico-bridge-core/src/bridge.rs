@@ -142,7 +142,7 @@ impl Status {
     }
 
     /// One update, as the Pico reads it — see `docs/protocol.md`
-    /// and the PC LINK comment in `firmware-src/monitor.py`.
+    /// and the PC LINK comment in `firmware-src/link.py`.
     ///
     /// Fields are only ever appended, and the firmware treats a missing tail
     /// as "not sent": that is what lets a display running older firmware go on

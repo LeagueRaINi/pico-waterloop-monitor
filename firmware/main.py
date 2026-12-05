@@ -1,7 +1,8 @@
-# The display program is monitor.mpy, compiled from firmware-src/monitor.py in
-# the repository by tools/build_firmware.py. The Pico loads that bytecode as it
-# is, rather than compiling the source itself - which it no longer has the
-# memory to do and still run it.
+# The display program is the .mpy modules beside this file, compiled from
+# firmware-src/ in the repository by tools/build_firmware.py; monitor.mpy is the
+# one that runs it. The Pico loads that bytecode as it is, rather than
+# compiling the source itself - which it no longer has the memory to do and
+# still run it.
 try:
     import monitor
 except ValueError as e:

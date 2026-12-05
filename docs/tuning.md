@@ -2,7 +2,7 @@
 
 [Documentation](README.md) · [Project README](../README.md)
 
-Constants at the top of [`firmware-src/monitor.py`](../firmware-src/monitor.py):
+The constants in [`firmware-src/config.py`](../firmware-src/config.py):
 
 | | |
 | --- | --- |
@@ -11,13 +11,13 @@ Constants at the top of [`firmware-src/monitor.py`](../firmware-src/monitor.py):
 | `PC_TIMEOUT_MS` `PUMP_MIN_RPM` | Staleness cutoff, and the RPM below which the pump reads red |
 | `MOUSE_BATT_LOW` `MOUSE_BATT_CRIT` | Battery percentages at which the mouse's level turns warm, then red |
 | `MOUSE_LEFT_SHOW_MIN` `MOUSE_LEFT_CRIT_MIN` `DRAIN_MIN_DROP` | Minutes left below which the mouse row shows the battery's time left, and below which that turns red; percent the battery has to fall before its rate is believed |
-| `MOUSE_INFO_MS` `MOUSE_LEFT_MS` `GLITCH_MS` | How long the mouse row shows each of its two faces, and how long a glitch lasts - between those, and as a held button acts |
+| `MOUSE_FACE_MS` `GLITCH_MS` | How long each of the mouse row's two faces lasts when there is no rotation time to halve, and how long a glitch lasts - between those, and as a held button acts |
 | `ROW_ROTATE_MS` `ROW_ROTATION` | How long the bottom header row spends on each mode (`0`: only the button moves it), and which modes it rotates through, in order |
 | `BUTTON_HOLD_MS` `BUTTON_WAKE_MS` | How long a button is held before it does its job, and before it wakes a dark panel |
 | `STANDBY_AFTER_MS` | Unlinked time before the panel goes dark; `0` keeps it lit |
 | `B` `R0` `R_FIXED` | Thermistor calibration |
 
-A change takes rebuilding `monitor.mpy` (see [Development](development.md#firmware)), then
+A change takes rebuilding the firmware (see [Development](development.md#firmware)), then
 a rebuild of the bridge or `--firmware .\firmware`, to reach the device; see
 [Updating the firmware](firmware-updates.md).
 

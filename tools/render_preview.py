@@ -4,13 +4,13 @@ Render a PNG preview of the display straight from the firmware.
 
 This does not reimplement any drawing logic. It shims the handful of things
 that only exist on the Pico - `machine.Pin`/`SPI`/`ADC`, the `micropython`
-module, and the ST7789 driver's SPI transport - then imports `monitor.py` and
-`st7789py.py` completely unmodified and drives their real functions
-(`draw_static_screen`, `draw_temperature`, `draw_pc_panel`, `draw_temp_graph`,
-`draw_power_graph`, and the ST7789 driver underneath them) with synthetic
-sensor data. The only "fake" part is where SPI bytes would leave the chip;
-everything upstream of that, including the ST7789 driver's own font
-rasteriser, is the genuine firmware.
+module, and the ST7789 driver's SPI transport - then imports the firmware in
+`firmware-src/` and `st7789py.py` completely unmodified and drives their real
+functions (`draw_static_screen`, `draw_temperature`, `draw_pc_panel`,
+`draw_temp_graph`, `draw_power_graph`, and the ST7789 driver underneath
+them) with synthetic sensor data. The only "fake" part is where SPI bytes
+would leave the chip; everything upstream of that, including the ST7789
+driver's own font rasteriser, is the genuine firmware.
 
 Lives outside firmware/ deliberately: the Rust bridge's `include_dir!` embeds
 that whole tree and copies it to the device verbatim, and this script - with
@@ -78,7 +78,7 @@ builtins.uint = int
 
 def _viper(func):
     """
-    `@micropython.viper` for monitor.py: does the ptr8/16/32 param casting a
+    `@micropython.viper` for the firmware: does the ptr8/16/32 param casting a
     real viper function gets from the compiler, based on the same
     annotations. Non-pointer viper functions (none in this firmware) would
     just pass through unchanged.
@@ -218,6 +218,16 @@ import st7789.config.tft_buttons  # noqa: E402,F401  (import-safety check only)
 
 monitor = importlib.import_module("monitor")  # runs module setup, main() is guarded
 
+# The modules monitor.py is wired from, which own the state poked below.
+import config  # noqa: E402
+import graphs  # noqa: E402
+import header  # noqa: E402
+import history  # noqa: E402
+import link  # noqa: E402
+import mouse  # noqa: E402
+import rows  # noqa: E402
+import screen  # noqa: E402
+
 
 def wander(n, lo, hi, start=None, step=0.05):
     v = start if start is not None else (lo + hi) / 2
@@ -238,65 +248,65 @@ def seed(row_mode=0):
     Returns the coolant temperature to show.
     """
     random.seed(2)
-    n = monitor.HISTORY_POINTS
+    n = config.HISTORY_POINTS
     cpu_hist = wander(n, 38, 84, start=45)
     gpu_hist = wander(n, 35, 78, start=42)
     loop_hist = wander(n, 24.0, 30.5, start=25.0, step=0.02)
     cpu_w_hist = wander(n, 25, 165, start=60)
     gpu_w_hist = wander(n, 20, 240, start=80)
 
-    monitor.cpu_s.hist[:] = array("f", cpu_hist)
-    monitor.gpu_s.hist[:] = array("f", gpu_hist)
-    monitor.loop_s.hist[:] = array("f", loop_hist)
-    monitor.cpu_w_s.hist[:] = array("f", cpu_w_hist)
-    monitor.gpu_w_s.hist[:] = array("f", gpu_w_hist)
+    history.cpu_s.hist[:] = array("f", cpu_hist)
+    history.gpu_s.hist[:] = array("f", gpu_hist)
+    history.loop_s.hist[:] = array("f", loop_hist)
+    history.cpu_w_s.hist[:] = array("f", cpu_w_hist)
+    history.gpu_w_s.hist[:] = array("f", gpu_w_hist)
 
     # The fine (30 s level) buffers aren't fed by the main loop here, so seed
     # them too - otherwise the shortest zoom level would render as empty.
-    fn = monitor.FINE_POINTS
-    monitor.cpu_fine.hist[:] = array("f", wander(fn, 38, 84, start=cpu_hist[-1]))
-    monitor.gpu_fine.hist[:] = array("f", wander(fn, 35, 78, start=gpu_hist[-1]))
-    monitor.loop_fine.hist[:] = array("f", wander(fn, 24.0, 30.5, start=loop_hist[-1], step=0.02))
-    monitor.cpu_w_fine.hist[:] = array("f", wander(fn, 25, 165, start=cpu_w_hist[-1]))
-    monitor.gpu_w_fine.hist[:] = array("f", wander(fn, 20, 240, start=gpu_w_hist[-1]))
+    fn = config.FINE_POINTS
+    history.cpu_fine.hist[:] = array("f", wander(fn, 38, 84, start=cpu_hist[-1]))
+    history.gpu_fine.hist[:] = array("f", wander(fn, 35, 78, start=gpu_hist[-1]))
+    history.loop_fine.hist[:] = array("f", wander(fn, 24.0, 30.5, start=loop_hist[-1], step=0.02))
+    history.cpu_w_fine.hist[:] = array("f", wander(fn, 25, 165, start=cpu_w_hist[-1]))
+    history.gpu_w_fine.hist[:] = array("f", wander(fn, 20, 240, start=gpu_w_hist[-1]))
 
-    monitor.pc_cpu = cpu_hist[-1]
-    monitor.pc_gpu = gpu_hist[-1]
-    monitor.pc_pump = 1540
-    monitor.pc_cpu_w = cpu_w_hist[-1]
-    monitor.pc_gpu_w = gpu_w_hist[-1]
+    link.pc_cpu = cpu_hist[-1]
+    link.pc_gpu = gpu_hist[-1]
+    link.pc_pump = 1540
+    link.pc_cpu_w = cpu_w_hist[-1]
+    link.pc_gpu_w = gpu_w_hist[-1]
 
     # Frame metrics for the modes the bottom row cycles through. A GPU-limited
     # game at a high refresh rate, which is the case the layout has to survive.
-    monitor.pc_fps = 165
-    monitor.pc_frame_ms = 1000.0 / monitor.pc_fps
-    monitor.pc_bound = "G"
+    link.pc_fps = 165
+    link.pc_frame_ms = 1000.0 / link.pc_fps
+    link.pc_bound = "G"
 
     # And a mouse being read, so the rotation is the full one.
-    monitor.pc_dpi = 1600
-    monitor.pc_mouse_batt = 87
-    monitor.pc_mouse_chg = False
-    monitor.pc_mouse_hz = 4000
-    monitor._row_mode = row_mode
+    link.pc_dpi = 1600
+    link.pc_mouse_batt = 87
+    link.pc_mouse_chg = False
+    link.pc_mouse_hz = 4000
+    rows.mode = row_mode
 
-    monitor.pc_last_ms = _time.ticks_ms()
+    link.pc_last_ms = _time.ticks_ms()
     return loop_hist[-1]
 
 
 def draw_once(coolant):
     """Drive exactly what main()'s loop drives, in the same order."""
-    monitor.draw_static_screen()
-    monitor.draw_temperature(coolant)
-    monitor.tft.blit_buffer(monitor.temp_buf, monitor.TEMP_BUF_SCREEN_X,
-                            monitor.TEMP_BUF_SCREEN_Y, monitor.TEMP_BUF_W, monitor.TEMP_BUF_H)
-    monitor.draw_pc_panel()
-    monitor.tft.blit_buffer(monitor.pc_buf, monitor.PC_X, monitor.PC_Y,
-                            monitor.PC_BUF_W, monitor.PC_BUF_H)
-    monitor.draw_temp_graph()
-    monitor.draw_power_graph()
+    header.draw_static_screen()
+    header.draw_temperature(coolant)
+    screen.tft.blit_buffer(screen.temp_buf, screen.TEMP_BUF_SCREEN_X,
+                           screen.TEMP_BUF_SCREEN_Y, screen.TEMP_BUF_W, screen.TEMP_BUF_H)
+    header.draw_pc_panel()
+    screen.tft.blit_buffer(screen.pc_buf, screen.PC_X, screen.PC_Y,
+                           screen.PC_BUF_W, screen.PC_BUF_H)
+    graphs.draw_temp_graph()
+    graphs.draw_power_graph()
 
 
-def screen():
+def panel():
     """The panel as it stands, as an RGB image."""
     from PIL import Image
 
@@ -309,9 +319,9 @@ def screen():
 
 def show_time_left(minutes):
     """Put the mouse row on its other face: a low battery, `minutes` from empty."""
-    monitor.pc_mouse_batt = 18
-    monitor._drain_rate = monitor.pc_mouse_batt * 60 / minutes
-    monitor._mouse_ms = monitor.MOUSE_INFO_MS + monitor.GLITCH_MS
+    link.pc_mouse_batt = 18
+    mouse.drain_rate = link.pc_mouse_batt * 60 / minutes
+    mouse.face_ms = rows.ROTATE_MS // 2
 
 
 def main():
@@ -328,7 +338,7 @@ def main():
         show_time_left(250)
     draw_once(coolant)
     out.parent.mkdir(parents=True, exist_ok=True)
-    screen().save(out)
+    panel().save(out)
     print(f"wrote {out}")
 
 

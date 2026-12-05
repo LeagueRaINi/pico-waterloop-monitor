@@ -11,7 +11,7 @@
 | [Updating the firmware](firmware-updates.md) | incremental deploys, the record kept on the device, verification, updating without stopping the display |
 | [Wire protocol](protocol.md) | the update line the bridge sends, and the two questions it asks back |
 | [Troubleshooting](troubleshooting.md) | symptoms and their causes, the USB vendor ID check |
-| [Tuning](tuning.md) | the constants at the top of `firmware-src/monitor.py`, and choosing the row rotation on one device |
+| [Tuning](tuning.md) | the constants in `firmware-src/config.py`, and choosing the row rotation on one device |
 | [Development](development.md) | the Cargo workspace, reading HWiNFO's shared memory, building the firmware, its drawing code, the demo renderer |
 
 The animation in the project README is rendered from the firmware by

@@ -93,11 +93,13 @@ The display works out how long the battery has left by itself. The level only mo
 whole percent, so it times the drops: from the first one after a charge to the latest,
 counting only the time the mouse was awake and answering, since a mouse asleep or a PC
 switched off is not drain. Once it has seen three percent go, and while the answer is under
-five hours, the row takes turns: three seconds of DPI, rate and level, then it corrupts —
-characters scrambling, bands of the row tearing sideways — into `CHARGE IN` and the time left,
-warm, or red under an hour (`45M`), and back. The rate lives only in the Pico's memory,
-so a Pico that has lost power learns it again; a charge restarts the measurement but keeps
-the last rate until the new one has fallen far enough to replace it.
+five hours, the row takes turns: half of its turn in the rotation on DPI, rate and level,
+then it corrupts — characters scrambling, bands of the row tearing sideways — into `CHARGE
+IN` and the time left for the other half, warm, or red under an hour (`45M`). Pinned, or
+with the rotation off, it keeps swapping at that pace (four seconds each without a rotation
+time). The rate lives only in the Pico's memory, so a Pico that has lost power learns it
+again; a charge restarts the measurement but keeps the last rate until the new one has
+fallen far enough to replace it.
 
 ## Standby
 

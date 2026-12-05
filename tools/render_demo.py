@@ -2,9 +2,9 @@
 """
 Render docs/demo.gif: the display running, straight from the firmware.
 
-Same arrangement as render_preview.py - the real monitor.py and ST7789 driver,
-with only the hardware stubbed - but where that draws one frame, this runs
-monitor.main(), the actual main loop, on a simulated clock. Synthetic PC data
+Same arrangement as render_preview.py - the real firmware modules and ST7789
+driver, with only the hardware stubbed - but where that draws one frame, this
+runs monitor.main(), the actual main loop, on a simulated clock. Synthetic PC data
 arrives once a second, the coolant wanders, and the buttons are pressed on a
 script. A strip under the panel shows which button is held.
 
@@ -21,8 +21,14 @@ import sys
 import time
 from pathlib import Path
 
-import render_preview as rp
+import render_preview as rp  # first: shims the hardware and imports the firmware
 from PIL import Image, ImageDraw
+
+import controls
+import link
+import mouse
+import screen
+import thermistor
 
 m = rp.monitor
 cap = rp.capture
@@ -64,7 +70,7 @@ def rgb(c565):
     return ((c565 >> 11 & 31) * 255 // 31, (c565 >> 5 & 63) * 255 // 63, (c565 & 31) * 255 // 31)
 
 
-BG, DIM, EDGE, LIT = rgb(m.BG), rgb(m.TEXT_DIM), rgb(m.GRID), rgb(m.PUMP_COL)
+BG, DIM, EDGE, LIT = rgb(screen.BG), rgb(screen.TEXT_DIM), rgb(screen.GRID), rgb(screen.PUMP_COL)
 
 
 class Done(Exception):
@@ -111,7 +117,7 @@ def send_pc_line():
     cpu_w = walk("cpu_w", 30, 170, 12)
     gpu_w = walk("gpu_w", 40, 250, 15)
     fps = walk("fps", 120, 190, 6)
-    m._handle_line("T,{:.1f},{:.1f},{:d},{:.0f},{:.0f},{:.0f},-,-,{:.1f},G,1600,{:d},-,4000".format(
+    link.handle_line("T,{:.1f},{:.1f},{:d},{:.0f},{:.0f},{:.0f},-,-,{:.1f},G,1600,{:d},-,4000".format(
         cpu, gpu, int(walk("pump", 1500, 1580, 8)), cpu_w, gpu_w,
         fps, 1000 / fps, BATTERY))
 
@@ -129,7 +135,7 @@ frames = []                   # (image, duration ms)
 waking = [False]
 
 
-def text(im, string, x, y, colour, font=m.font_small):
+def text(im, string, x, y, colour, font=screen.font_small):
     """The panel's own bitmap font, so the strip looks like part of it."""
     px = im.load()
     per_row = (font.WIDTH + 7) // 8
@@ -155,9 +161,9 @@ def strip(pressed):
 
 
 def snapshot():
-    dark = m._standby or waking[0]
+    dark = controls.standby or waking[0]
     im = Image.new("RGB", (cap.w, cap.h + STRIP_H), BG)
-    im.paste(Image.new("RGB", (cap.w, cap.h)) if dark else rp.screen(), (0, 0))
+    im.paste(Image.new("RGB", (cap.w, cap.h)) if dark else rp.panel(), (0, 0))
     im.paste(strip(held()), (0, cap.h))
     frames.append((im.resize((im.width * SCALE, im.height * SCALE), Image.NEAREST), now()))
 
@@ -179,7 +185,7 @@ def sleep_ms(ms):
         raise Done
 
 
-def leave_standby(original=m.leave_standby):
+def leave_standby(original=controls.leave_standby):
     # The backlight comes on at the end of this, after the redraw.
     waking[0] = True
     try:
@@ -212,17 +218,17 @@ def main():
     out = Path(sys.argv[1]) if len(sys.argv) > 1 else rp.REPO_ROOT / "docs" / "demo.gif"
 
     coolant[0] = rp.seed()
-    m._drain_rate = BATTERY * 60 / MINUTES_LEFT
+    mouse.drain_rate = BATTERY * 60 / MINUTES_LEFT
     random.seed(7)
-    pc.update(cpu=m.pc_cpu, gpu=m.pc_gpu, cpu_w=m.pc_cpu_w, gpu_w=m.pc_gpu_w,
-              fps=m.pc_fps, pump=m.pc_pump)
+    pc.update(cpu=link.pc_cpu, gpu=link.pc_gpu, cpu_w=link.pc_cpu_w, gpu_w=link.pc_gpu_w,
+              fps=link.pc_fps, pump=link.pc_pump)
 
     clock = start_ms
     time.ticks_ms = lambda: clock
     time.sleep_ms = sleep_ms
-    m._wake_keys = tuple(Key(i) for i in range(len(BUTTON_NAMES)))
-    m.read_temperature = read_temperature
-    m.leave_standby = leave_standby
+    controls.wake_keys = tuple(Key(i) for i in range(len(BUTTON_NAMES)))
+    thermistor.read_temperature = read_temperature
+    controls.leave_standby = leave_standby
     send_pc_line()
     next_line[0] = 1_000
 

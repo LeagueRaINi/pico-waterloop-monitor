@@ -55,7 +55,7 @@ Each step in full, including building the bridge yourself:
 - [Wire protocol](docs/protocol.md): what goes over the serial link, both
   ways.
 - [Troubleshooting](docs/troubleshooting.md): symptoms and their causes.
-- [Tuning](docs/tuning.md): the constants at the top of `firmware-src/monitor.py`, and
+- [Tuning](docs/tuning.md): the constants in `firmware-src/config.py`, and
   choosing the row rotation on one device.
 - [Development](docs/development.md): workspace layout, HWiNFO's shared
   memory, building the firmware, its drawing code, the demo renderer.

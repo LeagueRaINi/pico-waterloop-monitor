@@ -102,9 +102,9 @@ jobs:
       - name: Compile firmware
         run: python -m compileall -q firmware firmware-src
 
-      # The Pico runs firmware/monitor.mpy, not firmware-src/monitor.py. A
-      # source change committed without rebuilding would never reach it.
-      - name: Check monitor.mpy is built from the current source
+      # The Pico runs firmware/*.mpy, not firmware-src/*.py. A source change
+      # committed without rebuilding would never reach it.
+      - name: Check the .mpy modules are built from the current source
         run: |
           pip install mpy-cross==1.28.0.post2
           python tools/build_firmware.py --check

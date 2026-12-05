@@ -48,8 +48,8 @@ turns red below 300. With no PC link the coolant half still works and the PC row
 ### The bottom header row
 
 The header holds three rows and coolant, CPU and GPU are not negotiable, so the third
-cycles rather than splitting into a fourth too small to read across the room. One of the
-top buttons steps it:
+takes turns rather than splitting into a fourth too small to read across the room. Left
+alone it rotates, five seconds a mode:
 
 ![The four bottom-row modes: pump RPM, frame rate, the low/current/high spread, and frame
 time](docs/row-modes.png)
@@ -61,12 +61,22 @@ time](docs/row-modes.png)
 | *(unlabelled)* | 1% low, current and 99th percentile. Warm / bright / dim, left to right, low to high — three full-size numbers is the whole row, which is why this one has no caption |
 | **FRAME** | Frame time in milliseconds |
 
+Only modes with something to show get a turn. With nothing rendering, or PresentMon off,
+that is the pump alone, so an idle desktop never rotates onto a row of dashes — and a
+game that is closed mid-turn gives the row back at once. A stalled pump holds the row
+for as long as it stays stalled, since an alarm that is rotated out of sight three
+quarters of the time is not much of one.
+
+The pips above the row's right edge are one per mode, the lit one being the mode on
+screen. They are only there while the row is rotating by itself. One of the top buttons
+takes over: the first press pins the row to the pump, each press after that steps to
+the next mode, and the press after the last hands it back to the rotation — no pips
+means pinned. A pinned frame mode shows dashes when nothing is rendering.
+
 The frame metrics come from HWiNFO's PresentMon capture, which publishes one sensor per
 presenting process. The bridge reports whichever is actually driving the GPU — per-frame
 GPU busy time times frame rate, so a browser scrolling at 240 fps does not outrank a game
 at 90 — and never the desktop compositor. `--fps <text>` pins a process by name instead.
-Nothing is rendering, or PresentMon is off? Every frame mode shows dashes; the pump does
-not.
 
 "CPU-limited" and "GPU-limited" are decided per frame rather than off utilisation
 percentages: whichever side is busy for at least 95% of the frame is the one holding it
@@ -90,8 +100,8 @@ width. The three longer ones are trailing slices of the same history already bei
 collected; the 30-second one draws from a small dedicated 1-second-resolution buffer,
 since 10-second buckets would give it only 3 points. Which window is active shows in the
 power graph's top-right corner. Bottom-left blanks the panel immediately instead of
-waiting out the idle timeout. One of the top two cycles the bottom header row through the
-modes above; the remaining one just wakes it, like any button did before.
+waiting out the idle timeout. One of the top two pins and steps the bottom header row, as
+described above; the remaining one just wakes it, like any button did before.
 While dark, all four are equivalent: any press wakes the panel, and only the press after
 that does its own job. A tap does not always register — buttons are debounced, so a
 press has to be held for a couple hundred milliseconds, not just tapped.
@@ -322,7 +332,7 @@ Constants at the top of [`firmware/main.py`](firmware/main.py):
 | `WINDOW_SECONDS` `HISTORY_POINTS` | Graph timeframe, and points across it |
 | `SAMPLE_PERIOD` `GRAPH_PERIOD_MS` | ADC and redraw periods |
 | `PC_TIMEOUT_MS` `PUMP_MIN_RPM` | Staleness cutoff, and the RPM below which the pump reads red |
-| `ROW_PUMP` … `ROW_FRAME` | What the bottom header row cycles through, and in what order |
+| `ROW_ROTATE_MS` `ROW_ROTATION` | How long the bottom header row spends on each mode (`0`: only the button moves it), and which modes it rotates through, in order |
 | `STANDBY_AFTER_MS` | Unlinked time before the panel goes dark; `0` keeps it lit |
 | `B` `R0` `R_FIXED` | Thermistor calibration |
 

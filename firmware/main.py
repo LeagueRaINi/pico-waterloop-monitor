@@ -95,6 +95,7 @@ SAMPLE_PERIOD   = 0.25          # ADC / big number update period
 GRAPH_PERIOD_MS = 2000          # graph panel redraw period
 PC_TIMEOUT_MS   = 8000          # no serial data for this long -> "NO DATA"
 STANDBY_AFTER_MS = 5 * 60 * 1000    # dark after this long unlinked; 0 disables
+ROW_ROTATE_MS   = 5000          # bottom row's time on each mode; 0 = button only
 
 # =========================================================
 # LAYOUT (320 x 240)
@@ -153,6 +154,13 @@ PC_COL_FRAME_UNIT  = 184
 # why that mode has no label. See _draw_fps_range_row.
 PC_COL_RANGE       = 0
 PC_RANGE_STEP      = 68         # 4 characters, plus 4px of air
+# One pip per mode the bottom row rotates through, in the 5px gap above it,
+# the one on screen lit. Drawn only while the row is rotating by itself, so
+# they are also what says that it is: a row pinned by the button has none.
+PC_PIP_Y           = 38
+PC_PIP_W           = 6
+PC_PIP_H           = 2
+PC_PIP_STEP        = 9          # a pip, plus 3px of air
 
 GRAPH_X            = 8          # matches the coolant number's left edge
 GRAPH_W            = 304        # both margins are 8px, same as the PC panel's right edge
@@ -722,24 +730,36 @@ _idle_ms = 0
 _zoom_level = 0   # index into ZOOM_LEVELS/ZOOM_POINTS/ZOOM_LABELS; 0 = full window
 
 # What the bottom header row is showing. The pump is the one the loop cares
-# about and stays the default; the other three are the same row spent on the
-# PC's frame metrics instead, for when the interesting question is what the
-# machine is doing rather than how warm the water is.
+# about; the other three are the same row spent on the PC's frame metrics
+# instead, for when the interesting question is what the machine is doing
+# rather than how warm the water is.
 #
 # One row rather than a fourth: at 16px a row the header holds three, and
-# coolant, CPU and GPU are not negotiable. Cycling costs a button press and
-# keeps every mode full-size and readable across the room, which a squeezed-in
-# fourth row would not be.
+# coolant, CPU and GPU are not negotiable. Taking turns keeps every mode
+# full-size and readable across the room, which a squeezed-in fourth row would
+# not be.
 #
 # These index `_ROW_DRAW`, which is what actually draws them and is what says
 # how many there are - so a mode added there needs a name here, in the same
-# order, and nothing else.
+# order, and a line in `_row_has_data`.
 ROW_PUMP      = 0   # pump RPM
 ROW_FPS       = 1   # current frame rate, and what is limiting it
 ROW_FPS_RANGE = 2   # 1% low / current / 99th percentile
 ROW_FRAME     = 3   # frame time in milliseconds
 
-_row_mode = ROW_PUMP
+# What the row steps through by itself, in this order, ROW_ROTATE_MS apiece.
+# A mode with nothing to show is passed over, so with no game running this is
+# the pump and nothing else - see _rotate_row. The button reaches every mode
+# whatever is listed here.
+ROW_ROTATION = (ROW_PUMP, ROW_FPS, ROW_FPS_RANGE, ROW_FRAME)
+
+# Rotating by itself, or pinned to one mode by the button.
+_row_auto = ROW_ROTATE_MS > 0
+_row_mode = ROW_ROTATION[0] if _row_auto else ROW_PUMP
+_row_slot = 0       # where in ROW_ROTATION the rotation has got to
+# How long the mode on screen has had. Counted up by the main loop rather than
+# measured against ticks_ms, for the reason _idle_ms is.
+_row_dwell_ms = 0
 
 # Set when standby was entered by the sleep-now button rather than the idle
 # timeout - see leave_standby's use of it below.
@@ -820,15 +840,84 @@ def _cycle_zoom():
 
 def _cycle_row_mode():
     """
-    Step the bottom header row to the next mode, wrapping back to the pump.
+    The row button: from rotating, to pinned on each mode in turn, and back
+    to rotating. With rotation switched off it only steps and wraps.
 
     Nothing is redrawn here: `_row_mode` is part of `draw_pc_panel`'s cache
     key, so the panel is already going to notice on this same tick of the main
     loop - which runs `draw_pc_panel` a few lines after this. The graphs, which
     _cycle_zoom does have to force, are on a slower timer of their own.
     """
-    global _row_mode
-    _row_mode = (_row_mode + 1) % len(_ROW_DRAW)
+    global _row_mode, _row_auto
+    if _row_auto:
+        _row_auto = False
+        _row_mode = 0
+    elif _row_mode + 1 < len(_ROW_DRAW) or ROW_ROTATE_MS <= 0:
+        _row_mode = (_row_mode + 1) % len(_ROW_DRAW)
+    else:
+        _row_auto = True
+        _show_next_row(-1)
+
+
+def _row_has_data(mode):
+    """Whether `mode` has a number to show, rather than dashes."""
+    if mode == ROW_PUMP:
+        return pc_pump is not None
+    if mode == ROW_FPS:
+        return pc_fps is not None
+    if mode == ROW_FPS_RANGE:
+        return pc_fps_low is not None or pc_fps_high is not None
+    return pc_frame_ms is not None
+
+
+def _show_next_row(after):
+    """
+    Move the rotation on to the first mode past slot `after` with something
+    to show - which is `after` itself again when it is the only one. With
+    nothing to show anywhere, which is what no PC looks like, it rests on the
+    first, dashes and all.
+    """
+    global _row_mode, _row_slot, _row_dwell_ms
+    count = len(ROW_ROTATION)
+    slot = 0
+    if pc_link_fresh():
+        for step in range(1, count + 1):
+            candidate = (after + step) % count
+            if _row_has_data(ROW_ROTATION[candidate]):
+                slot = candidate
+                break
+    _row_slot = slot
+    _row_mode = ROW_ROTATION[slot]
+    _row_dwell_ms = 0
+
+
+def _rotate_row(elapsed_ms):
+    """
+    One tick of the bottom row rotating by itself; nothing while it is pinned.
+
+    A mode gets ROW_ROTATE_MS and then the next one with something to show
+    does. One that loses its data mid-turn - the game was closed - gives way
+    at once rather than sitting on dashes until its time is up, and because
+    the frame modes are passed over while nothing is rendering, an idle
+    desktop is left showing the pump, exactly as it did before any of this.
+
+    A stalled pump holds the row for as long as it lasts. It is the one
+    failure on this display that matters, and an alarm that spends three
+    quarters of its time rotated out of sight is not much of one.
+    """
+    global _row_mode, _row_dwell_ms
+    if not _row_auto:
+        return
+    live = pc_link_fresh()
+    if live and pc_pump is not None and pc_pump < PUMP_MIN_RPM:
+        _row_mode = ROW_PUMP
+        _row_dwell_ms = 0
+        return
+    _row_dwell_ms += elapsed_ms
+    if (_row_dwell_ms >= ROW_ROTATE_MS
+            or _row_mode != ROW_ROTATION[_row_slot]     # the pump has recovered
+            or not (live and _row_has_data(_row_mode))):
+        _show_next_row(_row_slot)
 
 
 def _poll_buttons():
@@ -1039,7 +1128,7 @@ def draw_pc_panel():
     else:
         bottom = (None if pc_frame_ms is None else round(pc_frame_ms, 1),)
 
-    key = (live, _row_mode,
+    key = (live, _row_mode, _row_auto,
            None if pc_cpu is None else int(pc_cpu),
            None if pc_gpu is None else int(pc_gpu),
            None if pc_cpu_w is None else int(pc_cpu_w),
@@ -1063,6 +1152,14 @@ def draw_pc_panel():
             _pc_row(label, y, STALE, NO_VALUE_4, STALE, "C", NO_VALUE_3, STALE)
 
     _ROW_DRAW[_row_mode](PC_ROW_Y[2], live)
+    if _row_auto:
+        x = PC_BUF_W - len(ROW_ROTATION) * PC_PIP_STEP + PC_PIP_STEP - PC_PIP_W
+        for mode in ROW_ROTATION:
+            color = TEXT_DIM if mode == _row_mode else GRID
+            for dy in range(PC_PIP_H):
+                _buf_hline(pc_buf, x, PC_PIP_Y + dy, PC_PIP_W, color,
+                           PC_BUF_W, PC_BUF_H)
+            x += PC_PIP_STEP
     return True
 
 # =========================================================
@@ -1483,10 +1580,12 @@ def main():
         now = time.ticks_ms()
         # Between two turns of this loop, so always a small number - unlike a
         # difference against whenever the PC last spoke, which may be days.
-        _idle_ms += time.ticks_diff(now, last_tick)
+        elapsed = time.ticks_diff(now, last_tick)
+        _idle_ms += elapsed
         last_tick = now
 
         _poll_buttons()
+        _rotate_row(elapsed)
 
         temp = read_temperature()
         if temp is not None:

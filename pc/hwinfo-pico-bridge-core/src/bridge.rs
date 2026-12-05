@@ -134,7 +134,7 @@ impl Status {
         self.hwinfo_ok && self.connected && !self.paused && self.problem.is_none()
     }
 
-    /// One update, as the Pico reads it — see the wire protocol in the README
+    /// One update, as the Pico reads it — see `docs/protocol.md`
     /// and the PC LINK comment in `firmware/main.py`.
     ///
     /// Fields are only ever appended, and the firmware treats a missing tail

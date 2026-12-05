@@ -27,7 +27,8 @@ device shows it while rotating by itself, pips and all; `--pinned` draws it
 as it looks once the button has pinned it to that mode instead.
 
 Run this after any display-related change instead of hand-checking layout
-on hardware, and after any change worth showing in the README.
+on hardware, and after any change worth showing in the README or in
+docs/display.md.
 """
 import builtins
 import importlib

@@ -72,9 +72,9 @@ sight most of the time is not much of one.
 
 One of the top buttons takes over: the first press pins the row to the pump, each press
 after that steps to the next mode, and the press after the last hands it back to the
-rotation — which the display says, `ROTATING` across the middle of the screen for a
-moment, since going back to it need not change what the row is showing. A pinned mode
-shows dashes when it has nothing to show.
+rotation — `ROTATING` stays across the middle of the screen for a moment when it does,
+since going back to it need not change what the row is showing. A pinned mode shows
+dashes when it has nothing to show.
 
 The frame metrics come from HWiNFO's PresentMon capture, which publishes one sensor per
 presenting process. The bridge reports whichever is actually driving the GPU — per-frame
@@ -120,9 +120,12 @@ since 10-second buckets would give it only 3 points. Which window is active show
 power graph's top-right corner. Bottom-left blanks the panel immediately instead of
 waiting out the idle timeout. One of the top two pins and steps the bottom header row, as
 described above; the remaining one just wakes it, like any button did before.
-While dark, all four are equivalent: any press wakes the panel, and only the press after
-that does its own job. A tap does not always register — buttons are debounced, so a
-press has to be held for a couple hundred milliseconds, not just tapped.
+
+A button does its job once it has been held for a little over half a second, and shows
+it: a box across the middle of the screen names what is about to happen — `ZOOM 15m`,
+`SLEEP`, the row mode coming next — over a bar that fills as the hold goes on. Letting go
+before the bar is full does nothing. While dark, all four are equivalent: a short press
+of any wakes the panel, and only the press after that does its own job.
 
 ## Hardware
 
@@ -356,6 +359,7 @@ Constants at the top of [`firmware/main.py`](firmware/main.py):
 | `PC_TIMEOUT_MS` `PUMP_MIN_RPM` | Staleness cutoff, and the RPM below which the pump reads red |
 | `MOUSE_BATT_LOW` `MOUSE_BATT_CRIT` | Battery percentages at which the mouse's level turns warm, then red |
 | `ROW_ROTATE_MS` `ROW_ROTATION` | How long the bottom header row spends on each mode (`0`: only the button moves it), and which modes it rotates through, in order |
+| `BUTTON_HOLD_MS` `BUTTON_WAKE_MS` | How long a button is held before it does its job, and before it wakes a dark panel |
 | `STANDBY_AFTER_MS` | Unlinked time before the panel goes dark; `0` keeps it lit |
 | `B` `R0` `R_FIXED` | Thermistor calibration |
 

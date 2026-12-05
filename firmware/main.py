@@ -100,11 +100,16 @@ ZOOM_LABELS = tuple(label for _, _, label in ZOOM_LEVELS)
 ZOOM_FINE   = tuple(b == FINE_BUCKET_SECONDS for _, b, _ in ZOOM_LEVELS)
 
 SAMPLE_PERIOD   = 0.25          # ADC / big number update period
+_TICK_MS        = int(SAMPLE_PERIOD * 1000)
 GRAPH_PERIOD_MS = 2000          # graph panel redraw period
 PC_TIMEOUT_MS   = 8000          # no serial data for this long -> "NO DATA"
 STANDBY_AFTER_MS = 5 * 60 * 1000    # dark after this long unlinked; 0 disables
 ROW_ROTATE_MS   = 8000          # bottom row's time on each mode; 0 = button only
-NOTICE_MS       = 1500          # how long a word put up by a button stays up
+NOTICE_MS       = 1500          # how long ROTATING stays up once it is so
+BUTTON_POLL_MS  = 25            # how often the buttons are looked at
+BUTTON_HOLD_MS  = 600           # how long one is held before it does its job
+BUTTON_WAKE_MS  = 100           # how long one is held to wake a dark panel
+BUTTON_RELEASE_MS = 100         # how long one reads released before it is let go
 
 # =========================================================
 # LAYOUT (320 x 240)
@@ -716,22 +721,29 @@ def pc_link_fresh():
 # Sampling carries on while dark, so waking shows a real 30 minutes of history
 # rather than an empty graph.
 #
-# Three of the four buttons (`_key_confirmed[0]`, `[1]` and `[2]`) do
-# something once the panel is actually lit; the fourth only ever wakes it,
-# same as before. `key0`/`_key_confirmed[0]` (zoom) is the bottom-right
-# button on this board and rotation, `key1`/`[1]` (sleep-now) is
-# bottom-left - not what `tft_buttons.py`'s own comments claim, since those
-# describe a different program's screen orientation, not this one's.
-# Confirmed on actual hardware; if the board or rotation ever changes, don't
-# trust this either without checking again. `key2`/`[2]` cycles the bottom
-# header row (see ROW_PUMP and friends) and is one of the two top buttons -
-# which of them has not been checked on hardware, so if it turns out to be
-# the other one, swap the index rather than the wiring. While dark, all
-# four are equivalent - any of them wakes the panel, and the three with a
-# job are read again once it is up, so the press that woke it does not also
-# count as that job's first press. A tap does not always register - debounce
-# (see _debounce_buttons) needs the same reading on two consecutive ~250ms
-# polls, so a press has to be held for a bit, not just tapped.
+# Three of the four buttons do something once the panel is actually lit; the
+# fourth only ever wakes it. `key0` (zoom) is the bottom-right button on this
+# board and rotation, `key1` (sleep-now) is bottom-left - not what
+# `tft_buttons.py`'s own comments claim, since those describe a different
+# program's screen orientation, not this one's. Confirmed on actual hardware;
+# if the board or rotation ever changes, don't trust this either without
+# checking again. `key2` steps the bottom header row (see ROW_PUMP and
+# friends) and is one of the two top buttons - which of them has not been
+# checked on hardware, so if it turns out to be the other one, swap the index
+# rather than the wiring.
+#
+# A button does its job once it has been held for BUTTON_HOLD_MS, and says so
+# while it is: a box across the middle of the screen names what is about to
+# happen and a bar under the name fills as the hold goes on. That is the
+# debounce - a stray read cannot hold anything for half a second - and it is
+# also the answer to whether a press is registering at all, which a silent
+# debounce never gave. Letting go before the bar is full does nothing.
+#
+# While dark, all four are equivalent and there is nothing to show a bar on:
+# any of them held for BUTTON_WAKE_MS wakes the panel, and that press is then
+# spent - it has to be let go before a button does anything else, so the
+# press that woke the panel is not also the first of whatever that button
+# does.
 # =========================================================
 try:
     import st7789.config.tft_buttons as tft_buttons
@@ -739,13 +751,23 @@ try:
 except Exception:
     _wake_keys = ()          # no buttons wired; the PC link still wakes it
 
-# Two consecutive ~250ms-spaced polls have to agree before a key's
-# confirmed state moves - cheap tactile switches on a board like this can
-# have marginal contact that flickers for a read or two even mid-hold, not
-# just bounce right at the transition, and a single bad read must not be
-# able to flip anything on its own.
-_key_last_raw  = [False] * len(_wake_keys)
-_key_confirmed = [False] * len(_wake_keys)
+BTN_ZOOM  = 0
+BTN_SLEEP = 1
+BTN_ROW   = 2           # anything past this only wakes the panel
+
+# The hold in progress. Cheap tactile switches on a board like this can have
+# marginal contact that reads released for a look or two even mid-hold, not
+# just bounce right at the transition, so a hold is only over once the button
+# has read released for BUTTON_RELEASE_MS on end; shorter gaps just do not
+# count towards it. And once a hold has done its job it is spent until it is
+# let go that thoroughly, however long the finger stays - which is what keeps
+# sleep-now from waking the panel straight back up.
+_btn_held = -1          # which button, or -1
+_btn_held_ms = 0        # how long it has been held
+_btn_up_ms = 0          # how long it has read released since
+_btn_spent = False      # it has done its job and is waiting to be let go
+_btn_shown = False      # its notice is on the screen
+_btn_last_ms = None     # ticks at the last look, to measure the next against
 
 _standby = False
 # Counted up by the main loop and zeroed whenever the PC speaks, rather than
@@ -789,21 +811,14 @@ _row_slot = 0       # where in ROW_ROTATION the rotation has got to
 _row_dwell_ms = 0
 
 # Time left on the notice across the middle of the screen, if one is up - see
-# _show_notice. Counted down by the main loop, like the others.
+# _show_notice. Counted down by the main loop, like the others; a button
+# being held keeps topping it up.
 _notice_ms = 0
+_notice_bar_px = 0      # how much of its bar is filled in
 
 # Set when standby was entered by the sleep-now button rather than the idle
 # timeout - see leave_standby's use of it below.
 _manual_sleep = False
-
-# Level, not edge, is what a plain wake needs - holding a button is still a
-# reason to stay awake. Zoom and sleep-now toggle something, so those need
-# the rising edge instead, tracked here between ticks of the main loop.
-_prev_wake_pressed = False
-_prev_zoom_pressed = False
-_prev_sleep_pressed = False
-_prev_row_pressed = False
-
 
 def _standby_due():
     """
@@ -816,14 +831,6 @@ def _standby_due():
     return (STANDBY_AFTER_MS > 0
             and pc_last_ms is not None
             and _idle_ms > STANDBY_AFTER_MS)
-
-
-def _debounce_buttons():
-    for i, key in enumerate(_wake_keys):
-        raw = key.value() == 0
-        if raw == _key_last_raw[i]:
-            _key_confirmed[i] = raw
-        _key_last_raw[i] = raw
 
 
 def enter_standby(manual=False):
@@ -854,25 +861,58 @@ def leave_standby():
         tft.backlight.value(1)
 
 
+# The notice: one line of the big font and a bar under it, in a box in the
+# middle of the temperature graph.
+NOTICE_W     = 160
+NOTICE_H     = 56
+NOTICE_X     = (W - NOTICE_W) // 2
+NOTICE_Y     = G1_Y + (G1_H - NOTICE_H) // 2
+NOTICE_BAR_X = 8
+NOTICE_BAR_Y = 44
+NOTICE_BAR_W = NOTICE_W - 2 * NOTICE_BAR_X
+NOTICE_BAR_H = 6
+
+
 def _show_notice(text):
     """
-    A word across the middle of the screen for a moment, for a button press
-    whose effect is otherwise invisible - the row going back to rotating by
-    itself looks, right then, exactly like the row not having changed.
+    Put a word across the middle of the screen, over an empty bar.
 
-    Drawn straight onto the panel, inside the temperature graph, and not
-    cleaned up: the main loop holds the graphs still while it is up and
-    redraws them the moment it is over, which puts back everything under it.
+    It is what a held button shows: what the button is about to do, and - as
+    _fill_notice_bar is called - how much longer it has to be held to do it.
+
+    Built in the graph buffer, which is scratch between graph redraws, and
+    blitted over the temperature graph. Nothing cleans it up: the main loop
+    holds the graphs still while `_notice_ms` is running and redraws them the
+    moment it runs out, which puts back everything underneath.
     """
-    global _notice_ms
-    w = len(text) * font_big.WIDTH + 16
-    h = font_big.HEIGHT + 12
-    x = (W - w) // 2
-    y = G1_Y + (G1_H - h) // 2
-    tft.fill_rect(x, y, w, h, BG)
-    tft.rect(x, y, w, h, TEXT_DIM)
-    tft.text(font_big, text, x + 8, y + 6, TEXT_BRIGHT, BG)
+    global _notice_ms, _notice_bar_px
+    nbytes = NOTICE_W * NOTICE_H * 2
+    _buf_fill(graph_buf, BG, nbytes)
+    _buf_hline(graph_buf, 0, 0, NOTICE_W, TEXT_DIM, NOTICE_W, NOTICE_H)
+    _buf_hline(graph_buf, 0, NOTICE_H - 1, NOTICE_W, TEXT_DIM, NOTICE_W, NOTICE_H)
+    _buf_vrun(graph_buf, 0, 0, NOTICE_H - 1, TEXT_DIM, NOTICE_W, NOTICE_H)
+    _buf_vrun(graph_buf, NOTICE_W - 1, 0, NOTICE_H - 1, TEXT_DIM, NOTICE_W, NOTICE_H)
+    _buf_text(graph_buf, font_big, text,
+              (NOTICE_W - len(text) * font_big.WIDTH) // 2, 6,
+              TEXT_BRIGHT, BG, NOTICE_W, NOTICE_H)
+    for dy in range(NOTICE_BAR_H):
+        _buf_hline(graph_buf, NOTICE_BAR_X, NOTICE_BAR_Y + dy, NOTICE_BAR_W,
+                   GRID, NOTICE_W, NOTICE_H)
+    tft.blit_buffer(memoryview(graph_buf)[:nbytes], NOTICE_X, NOTICE_Y,
+                    NOTICE_W, NOTICE_H)
+    _notice_bar_px = 0
     _notice_ms = NOTICE_MS
+
+
+def _fill_notice_bar(done_ms, of_ms):
+    """Fill the notice's bar up to `done_ms` of `of_ms`, drawing only the new part."""
+    global _notice_bar_px
+    px = NOTICE_BAR_W if done_ms >= of_ms else done_ms * NOTICE_BAR_W // of_ms
+    if px > _notice_bar_px:
+        tft.fill_rect(NOTICE_X + NOTICE_BAR_X + _notice_bar_px,
+                      NOTICE_Y + NOTICE_BAR_Y, px - _notice_bar_px,
+                      NOTICE_BAR_H, TEXT_BRIGHT)
+        _notice_bar_px = px
 
 
 def _cycle_zoom():
@@ -892,31 +932,31 @@ def _cycle_zoom():
         _pop_live()
 
 
+def _row_after_press():
+    """
+    What the row button makes of the row, as `(rotating, mode)`: from
+    rotating, to pinned on each mode in turn, and back to rotating. With
+    rotation switched off it only steps and wraps.
+    """
+    if _row_auto:
+        return False, 0
+    if _row_mode + 1 < len(_ROW_DRAW) or ROW_ROTATE_MS <= 0:
+        return False, (_row_mode + 1) % len(_ROW_DRAW)
+    return True, _row_mode
+
+
 def _cycle_row_mode():
     """
-    The row button: from rotating, to pinned on each mode in turn, and back
-    to rotating. With rotation switched off it only steps and wraps.
-
-    Going back into rotation is said in words, because it need not change
-    what the row is showing: the rotation starts on the pump, which may be
-    where the row already was. Anything else the button does shows itself,
-    and a row that has not just said it is rotating is a pinned one.
+    The row button's job.
 
     The row is not redrawn here: `_row_mode` is part of `draw_pc_panel`'s cache
-    key, so the panel is already going to notice on this same tick of the main
-    loop - which runs `draw_pc_panel` a few lines after this. The graphs, which
-    _cycle_zoom does have to force, are on a slower timer of their own.
+    key, so the panel notices on the next tick of the main loop. The graphs,
+    which _cycle_zoom does have to force, are on a slower timer of their own.
     """
     global _row_mode, _row_auto
+    _row_auto, _row_mode = _row_after_press()
     if _row_auto:
-        _row_auto = False
-        _row_mode = 0
-    elif _row_mode + 1 < len(_ROW_DRAW) or ROW_ROTATE_MS <= 0:
-        _row_mode = (_row_mode + 1) % len(_ROW_DRAW)
-    else:
-        _row_auto = True
         _show_next_row(-1)
-        _show_notice("ROTATING")
 
 
 def _row_has_data(mode):
@@ -983,47 +1023,119 @@ def _rotate_row(elapsed_ms):
         _show_next_row(_row_slot)
 
 
-def _poll_buttons():
+def _poll_standby():
     """
-    One tick's worth of wake/zoom/sleep-now/row button handling.
+    Going dark when the PC has been gone long enough, and lighting back up
+    when it returns.
 
-    Edge, not level, for all of them: leaving standby needs a fresh press so
-    the same press that woke the panel is not also read as zoom's, sleep-now's
-    or the row button's first press once the checks below run; those three
-    need it so holding the button does not repeat the action every tick.
-
-    Manual sleep only leaves on a real press, never on `pc_link_fresh()`:
-    the PC was already talking when the panel went dark on purpose, so it
-    "still talking" a moment later says nothing. That check is for the
-    idle-timeout case, where the PC being fresh again means it was gone -
-    silent for the whole `STANDBY_AFTER_MS` - and has only just come back.
+    A panel put to sleep by its button is not woken by the PC: the PC was
+    already talking when the panel went dark on purpose, so it "still talking"
+    a moment later says nothing. That check is for the idle-timeout case,
+    where the PC being fresh again means it was gone - silent for the whole
+    `STANDBY_AFTER_MS` - and has only just come back.
     """
-    global _prev_wake_pressed, _prev_zoom_pressed, _prev_sleep_pressed
-    global _prev_row_pressed
-
-    _debounce_buttons()
-    wake_now = any(_key_confirmed)
-    zoom_now = len(_key_confirmed) > 0 and _key_confirmed[0]
-    sleep_now = len(_key_confirmed) > 1 and _key_confirmed[1]
-    row_now = len(_key_confirmed) > 2 and _key_confirmed[2]
-
     if _standby:
-        woke = wake_now and not _prev_wake_pressed
-        if woke or (not _manual_sleep and pc_link_fresh()):
+        if not _manual_sleep and pc_link_fresh():
             leave_standby()
     elif _standby_due():
         enter_standby()
-    elif zoom_now and not _prev_zoom_pressed:
-        _cycle_zoom()
-    elif sleep_now and not _prev_sleep_pressed:
-        enter_standby(manual=True)
-    elif row_now and not _prev_row_pressed:
-        _cycle_row_mode()
 
-    _prev_wake_pressed = wake_now
-    _prev_zoom_pressed = zoom_now
-    _prev_sleep_pressed = sleep_now
-    _prev_row_pressed = row_now
+
+def _button_label(index):
+    """What holding this button is about to do, for the notice to say."""
+    if index == BTN_ZOOM:
+        return "ZOOM " + ZOOM_LABELS[(_zoom_level + 1) % len(ZOOM_LEVELS)]
+    if index == BTN_SLEEP:
+        return "SLEEP"
+    rotating, mode = _row_after_press()
+    return "ROTATING" if rotating else _ROW_NAMES[mode]
+
+
+def _button_action(index):
+    """
+    Do a button's job, and decide what becomes of the notice it was held
+    under: zooming redraws the graphs over it and sleeping turns the panel
+    off, which leaves the row button. Going back to rotating keeps its word up
+    for a moment longer, because nothing else on the screen need change;
+    stepping to a mode shows on the row, so that notice goes at once.
+    """
+    global _notice_ms
+    if index == BTN_ZOOM:
+        _cycle_zoom()
+    elif index == BTN_SLEEP:
+        enter_standby(manual=True)
+    else:
+        _cycle_row_mode()
+        _notice_ms = NOTICE_MS if _row_auto else 1
+
+
+def _poll_buttons():
+    """
+    One look at the buttons. Called every BUTTON_POLL_MS while the main loop
+    waits out its tick, so a hold is timed far finer than the tick is.
+
+    See the top of this section for the rules; this is them, in order: no
+    button down, a button newly down, a button still down.
+    """
+    global _btn_held, _btn_held_ms, _btn_up_ms, _btn_spent, _btn_shown
+    global _btn_last_ms, _notice_ms
+
+    now = time.ticks_ms()
+    elapsed = 0 if _btn_last_ms is None else time.ticks_diff(now, _btn_last_ms)
+    _btn_last_ms = now
+
+    down = -1
+    index = 0
+    for key in _wake_keys:
+        if key.value() == 0:
+            down = index
+            break
+        index += 1
+
+    if down < 0:
+        if _btn_held < 0:
+            return
+        _btn_up_ms += elapsed
+        if _btn_up_ms < BUTTON_RELEASE_MS:
+            return                    # a flicker, or not let go for long yet
+        if _btn_shown and not _btn_spent:
+            _notice_ms = 1            # given up on: take its notice down
+        _btn_held = -1
+        _btn_spent = False
+        _btn_shown = False
+        return
+
+    if down != _btn_held:
+        if _btn_shown and not _btn_spent:
+            _notice_ms = 1            # swapped for another button mid-hold
+        _btn_held = down
+        _btn_held_ms = 0
+        _btn_up_ms = 0
+        _btn_spent = False
+        _btn_shown = False
+        return
+
+    _btn_up_ms = 0
+    if _btn_spent:
+        return
+    _btn_held_ms += elapsed
+
+    if _standby:
+        if _btn_held_ms >= BUTTON_WAKE_MS:
+            _btn_spent = True
+            leave_standby()
+        return
+    if down > BTN_ROW:
+        return
+
+    if not _btn_shown:
+        _show_notice(_button_label(down))
+        _btn_shown = True
+    _notice_ms = NOTICE_MS            # keeps the graphs off it while held
+    _fill_notice_bar(_btn_held_ms, BUTTON_HOLD_MS)
+    if _btn_held_ms >= BUTTON_HOLD_MS:
+        _btn_spent = True
+        _button_action(down)
 
 # =========================================================
 # STATIC SCREEN (drawn once directly to the display)
@@ -1271,6 +1383,8 @@ def _draw_mouse_row(y, live):
 
 _ROW_DRAW = (_draw_pump_row, _draw_fps_row, _draw_fps_range_row, _draw_frame_row,
              _draw_mouse_row)
+# What the notice calls each of them, in the same order.
+_ROW_NAMES = ("PUMP", "FPS", "RANGE", "FRAME", "MOUSE")
 
 
 def draw_pc_panel():
@@ -1748,7 +1862,7 @@ def main():
         if notice_up:
             _notice_ms -= elapsed
 
-        _poll_buttons()
+        _poll_standby()
         _rotate_row(elapsed)
 
         # None is a thermistor that is not there. Nothing is carried over from
@@ -1797,7 +1911,13 @@ def main():
                     _pop_live()
             next_graph_ms = time.ticks_add(time.ticks_ms(), GRAPH_PERIOD_MS)
 
-        time.sleep(SAMPLE_PERIOD)
+        # The tick's wait, in slices, with the buttons looked at between them:
+        # a hold is timed, and its bar drawn, a good deal finer than a tick.
+        waited = 0
+        while waited < _TICK_MS:
+            time.sleep_ms(BUTTON_POLL_MS)
+            waited += BUTTON_POLL_MS
+            _poll_buttons()
 
 
 # MicroPython names the entry-point script "__main__", same as CPython, so

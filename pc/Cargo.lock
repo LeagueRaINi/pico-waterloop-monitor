@@ -731,7 +731,7 @@ dependencies = [
 
 [[package]]
 name = "hwinfo"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "windows-sys 0.61.2",
  "zerocopy",
@@ -739,7 +739,7 @@ dependencies = [
 
 [[package]]
 name = "hwinfo-pico-bridge"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "clap",
  "hwinfo",
@@ -748,7 +748,7 @@ dependencies = [
 
 [[package]]
 name = "hwinfo-pico-bridge-core"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "base64",
  "clap",
@@ -769,7 +769,7 @@ dependencies = [
 
 [[package]]
 name = "hwinfo-pico-bridge-tray"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "clap",
  "hwinfo-pico-bridge-core",

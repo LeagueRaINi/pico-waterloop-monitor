@@ -26,10 +26,18 @@ const HWINFO_STALL: Duration = Duration::from_secs(30);
 /// cannot answer at all.
 const COOLANT_WINDOW: Duration = Duration::from_millis(750);
 
-/// Unanswered rounds before the question stops being asked. Firmware older
-/// than the question never answers it, and waiting out the window on every
-/// round for the rest of the session would be a poor way to find that out.
+/// Unanswered rounds before the question stops being asked every round.
+/// Firmware older than the question never answers it, and waiting out the
+/// window on every round for the rest of the session would be a poor way to
+/// find that out.
 const COOLANT_GIVE_UP: u32 = 5;
+
+/// How often it is asked anyway after that. Silence is not only old firmware:
+/// a Pico still starting `main.py` when the port opened says nothing either,
+/// as does one sitting at a prompt until something resets it — and the port
+/// does not drop when that changes, so nothing else would start the asking
+/// again. One window this often is what noticing costs.
+const COOLANT_RETRY: Duration = Duration::from_secs(30);
 
 /// Defaults when `--cpu` is not given. Exact label matches are tried in this
 /// order, then the loose rules in `pick`.
@@ -543,6 +551,8 @@ pub fn run(config: &Config, sink: &dyn Sink, control: &Control) -> Result<(), St
     // This round's answer, published at the top of the next one.
     let mut coolant_reading: Option<f64> = None;
     let mut coolant_misses: u32 = 0;
+    // When to ask again once `coolant_misses` has given up asking every round.
+    let mut coolant_retry = Instant::now();
 
     let mut picks = Picks::default();
     let mut described = String::new();
@@ -779,7 +789,8 @@ pub fn run(config: &Config, sink: &dyn Sink, control: &Control) -> Result<(), St
             if let Some(p) = &mut port {
                 // One round trip, both directions: hand over what HWiNFO
                 // knows, then ask for the one reading it cannot have.
-                let asking = coolant.is_some() && coolant_misses < COOLANT_GIVE_UP;
+                let asking = coolant.is_some()
+                    && (coolant_misses < COOLANT_GIVE_UP || Instant::now() >= coolant_retry);
                 let exchange = match p.write_line(&line) {
                     Ok(()) if asking => p.ask("?W\n", "W,", COOLANT_WINDOW),
                     Ok(()) => Ok(None),
@@ -794,11 +805,12 @@ pub fn run(config: &Config, sink: &dyn Sink, control: &Control) -> Result<(), St
                     }
                     Ok(None) if asking => {
                         coolant_misses += 1;
+                        coolant_retry = Instant::now() + COOLANT_RETRY;
                         if coolant_misses == COOLANT_GIVE_UP {
                             sink.error(
                                 "the Pico is not answering ?W, so there is no coolant reading \
                                  to publish — deploy this build's firmware, which knows the \
-                                 question. Not asking again until it reconnects",
+                                 question. Asking only occasionally from here on",
                             );
                         }
                     }

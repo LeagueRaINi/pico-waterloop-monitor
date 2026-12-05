@@ -198,8 +198,8 @@ keys are deliberately *not* removed on exit, for the same reason: with nothing t
 HWiNFO would find nothing to enumerate at the next boot.
 
 The Pico has to be running firmware that knows the question — `--deploy` this build's if
-it is not. An older one simply never answers, and the bridge says so once and stops
-asking.
+it is not. An older one simply never answers; the bridge says so once, and from then on
+asks only every half a minute, in case the device was merely slow to start.
 
 To have it run this way at login, register it alongside the other options:
 

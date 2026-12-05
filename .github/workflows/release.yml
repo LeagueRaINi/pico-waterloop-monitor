@@ -72,7 +72,7 @@ jobs:
           mkdir -p "stage/$name" dist
           cp "$bin/hwinfo-pico-bridge.exe" "stage/$name/"
           cp "$bin/hwinfo-pico-bridge-tray.exe" "stage/$name/"
-          cp README.md LICENSE "stage/$name/"
+          cp -r README.md LICENSE docs "stage/$name/"
           (cd stage && 7z a -tzip -mx=9 "../dist/$name.zip" "$name" >/dev/null)
 
           # firmware/ is already compiled into both binaries; this is only for

@@ -9,12 +9,12 @@ use hwinfo_pico_bridge_core::bridge::{self, Sink, Status};
 use hwinfo_pico_bridge_core::cli::SensorArgs;
 use hwinfo_pico_bridge_core::control::Control;
 use hwinfo_pico_bridge_core::{pico, tray, BRIDGE_VERSION};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
-/// How long Exit waits for the sampling loop to finish what it is doing. It
-/// is bounded by one serial write, and the alternative to waiting is leaving
-/// the port held and a stale temperature in front of a fan curve.
+/// How long Exit waits for the sampling loop to finish unwinding. It is
+/// bounded by one serial write, and the alternative to waiting is leaving the
+/// port held and a stale temperature in front of a fan curve.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
 
 const AFTER_HELP: &str = "\
@@ -84,22 +84,33 @@ fn main() {
     let deploy_force = config.force;
 
     let worker_control = Arc::clone(&control);
-    std::thread::spawn(move || loop {
-        match bridge::run(&config, &TraySink, &worker_control) {
-            // Shut down, or paused and resumed cleanly.
-            Ok(()) => return,
-            Err(err) => {
-                // Only a fatal misconfiguration gets here — a named port that
-                // belongs to something else, say. Standing down beats spinning
-                // on it, and leaves Resume as the way to try again once the
-                // user has sorted it out.
-                tray::set_status(&Status {
-                    problem: Some(err),
-                    ..Default::default()
-                });
-                worker_control.set_running(false);
-                if !worker_control.wait_until_running() {
-                    return;
+    // Never sent on. The worker holds the sending half for as long as it
+    // lives, so the receiver disconnecting is the worker having returned —
+    // which is what Exit waits for below.
+    let (worker_alive, worker_gone) = mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        let _alive = worker_alive;
+        loop {
+            match bridge::run(&config, &TraySink, &worker_control) {
+                // Shut down, or paused and resumed cleanly.
+                Ok(()) => return,
+                Err(err) => {
+                    // Only a fatal misconfiguration gets here — a named port
+                    // that belongs to something else, say. Standing down beats
+                    // spinning on it, and leaves Resume as the way to try
+                    // again once the user has sorted it out.
+                    //
+                    // HWiNFO was read to get this far, so it is the link
+                    // that is down: amber, not the red of no data at all.
+                    tray::set_status(&Status {
+                        hwinfo_ok: true,
+                        problem: Some(err),
+                        ..Default::default()
+                    });
+                    worker_control.set_running(false);
+                    if !worker_control.wait_until_running() {
+                        return;
+                    }
                 }
             }
         }
@@ -149,9 +160,11 @@ fn main() {
     control.shutdown();
     // Let the loop unwind rather than exiting out from under it. On its way
     // out it releases the serial port and leaves the coolant sensor holding
-    // the failsafe rather than a reading that stopped being true — and it
-    // reports itself idle only once both are done.
-    control.wait_idle(SHUTDOWN_GRACE);
+    // the failsafe rather than a reading that stopped being true. Waiting for
+    // the port to be reported free is not enough to know that has happened: a
+    // paused loop reports it free all along, and would be cut off before it
+    // had written anything. Either outcome of this is the wait being over.
+    let _ = worker_gone.recv_timeout(SHUTDOWN_GRACE);
 }
 
 #[cfg(test)]

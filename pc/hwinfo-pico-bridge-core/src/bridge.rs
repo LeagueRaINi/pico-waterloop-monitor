@@ -446,6 +446,8 @@ enum Opened {
     Ready(SharedMem),
     /// HWiNFO is not there and we were told not to wait.
     Gone,
+    /// The front end asked us to stand down while we were waiting.
+    Paused,
     /// The front end asked us to stop while we were waiting.
     Shutdown,
 }
@@ -474,9 +476,15 @@ fn open_hwinfo(config: &Config, sink: &dyn Sink, status: &mut Status, control: &
                     return Opened::Gone;
                 }
                 // Interruptible: waiting for HWiNFO must not hold up an exit,
-                // and it must not outlast a pause either.
+                // and it must not outlast a pause either. A pause has to go
+                // back to the caller rather than round this loop again: the
+                // port may still be held from a round before HWiNFO went
+                // away, and only the caller can let go of it.
                 if !control.sleep(3000) {
                     return Opened::Shutdown;
+                }
+                if !control.running() {
+                    return Opened::Paused;
                 }
             }
         }
@@ -620,6 +628,7 @@ pub fn run(config: &Config, sink: &dyn Sink, control: &Control) -> Result<(), St
         let block = match open_hwinfo(config, sink, &mut status, control) {
             Opened::Ready(block) => block,
             Opened::Gone => return Err(status.problem.clone().unwrap_or_default()),
+            Opened::Paused => continue,
             Opened::Shutdown => return Ok(()),
         };
 
@@ -627,8 +636,16 @@ pub fn run(config: &Config, sink: &dyn Sink, control: &Control) -> Result<(), St
         // Otherwise a pause arriving between the check above and the open below
         // would see "idle" and hand the port to the updater while this loop was
         // still on its way to taking it.
+        //
+        // And look again once it is claimed. A pause that arrived since the
+        // check at the top of the loop may already have been told the port is
+        // free, and be using it. Both flags sit under one lock, so a pause
+        // either shows up here or finds the claim and waits for it.
         if !config.dry_run {
             control.set_idle(false);
+            if !control.running() {
+                continue;
+            }
         }
 
         let readings = match block.read_all() {

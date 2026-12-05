@@ -10,6 +10,8 @@ Constants at the top of [`firmware-src/monitor.py`](../firmware-src/monitor.py):
 | `SAMPLE_PERIOD` `GRAPH_PERIOD_MS` | ADC and redraw periods |
 | `PC_TIMEOUT_MS` `PUMP_MIN_RPM` | Staleness cutoff, and the RPM below which the pump reads red |
 | `MOUSE_BATT_LOW` `MOUSE_BATT_CRIT` | Battery percentages at which the mouse's level turns warm, then red |
+| `MOUSE_LEFT_SHOW_MIN` `MOUSE_LEFT_CRIT_MIN` `DRAIN_MIN_DROP` | Minutes left below which the mouse row shows the battery's time left, and below which that turns red; percent the battery has to fall before its rate is believed |
+| `MOUSE_INFO_MS` `MOUSE_LEFT_MS` `GLITCH_MS` | How long the mouse row shows each of its two faces, and how long a glitch lasts - between those, and as a held button acts |
 | `ROW_ROTATE_MS` `ROW_ROTATION` | How long the bottom header row spends on each mode (`0`: only the button moves it), and which modes it rotates through, in order |
 | `BUTTON_HOLD_MS` `BUTTON_WAKE_MS` | How long a button is held before it does its job, and before it wakes a dark panel |
 | `STANDBY_AFTER_MS` | Unlinked time before the panel goes dark; `0` keeps it lit |
@@ -23,7 +25,7 @@ a rebuild of the bridge or `--firmware .\firmware`, to reach the device; see
 
 The rotation needs no rebuild: a `monitor_settings.py` at the root of the Pico's filesystem
 (copied there with Thonny or `mpremote`) overrides it for that one device, and a deploy
-leaves the file alone. Mode names are `PUMP`, `FPS`, `RANGE`, `FRAME` and `MOUSE`:
+leaves the file alone. Mode names are `PUMP`, `FPS`, `FRAME` and `MOUSE`:
 
 ```python
 ROW_ROTATION = ("FPS", "MOUSE")

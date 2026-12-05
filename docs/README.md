@@ -4,7 +4,7 @@
 
 | Page | What it covers |
 | --- | --- |
-| [The display](display.md) | the temperature and power graphs, the bottom header row and its five modes, how frame metrics and the limiting part are worked out, the mouse row, standby, the four buttons and the graph windows |
+| [The display](display.md) | the temperature and power graphs, the bottom header row and its four modes, how frame metrics and the limiting part are worked out, the mouse row and its battery estimate, standby, the four buttons and the graph windows |
 | [Hardware and setup](setup.md) | the display, thermistor and pump wiring, flashing MicroPython, getting or building the bridge, the first deploy, HWiNFO shared memory, starting at login |
 | [The bridge and tray app](bridge.md) | the tray icon and its menu, every command-line option, how sensors are picked |
 | [Coolant temperature on the PC](coolant-sensor.md) | publishing the coolant reading to HWiNFO as a custom sensor for FanControl, and the failsafe when the reading goes away |

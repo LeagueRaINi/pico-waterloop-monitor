@@ -30,6 +30,7 @@ temp_buf  = bytearray(88 * 40 * 2)
 import math
 import micropython
 import sys
+import random
 import time
 from array import array
 from machine import ADC
@@ -134,11 +135,15 @@ GRAPH_PERIOD_MS = 2000          # graph panel redraw period
 PC_TIMEOUT_MS   = 8000          # no serial data for this long -> "NO DATA"
 STANDBY_AFTER_MS = 5 * 60 * 1000    # dark after this long unlinked; 0 disables
 ROW_ROTATE_MS   = 8000          # bottom row's time on each mode; 0 = button only
-NOTICE_MS       = 1500          # how long ROTATING stays up once it is so
+ROTATING_MS     = 1500          # how long ROTATING stays in the row once it is so
 BUTTON_POLL_MS  = 25            # how often the buttons are looked at
 BUTTON_HOLD_MS  = 600           # how long one is held before it does its job
 BUTTON_WAKE_MS  = 100           # how long one is held to wake a dark panel
 BUTTON_RELEASE_MS = 100         # how long one reads released before it is let go
+MOUSE_INFO_MS   = 3000          # mouse row: DPI / rate / level this long, then
+MOUSE_LEFT_MS   = 3000          # the battery's time left this long, and back
+GLITCH_MS       = 400           # the corrupted handover between the two
+GLITCH_STEPS    = 8             # frames in it
 
 # =========================================================
 # LAYOUT (320 x 240)
@@ -184,6 +189,10 @@ PC_ROW_Y           = (0, 21, 42)
 PUMP_MIN_RPM       = 300        # below this the pump is considered stalled
 MOUSE_BATT_LOW     = 20         # percent: at or below this the level turns warm
 MOUSE_BATT_CRIT    = 10         # and at or below this, red
+# How long the mouse's battery has left, worked out here - see _track_drain.
+MOUSE_LEFT_SHOW_MIN = 5 * 60    # below this many minutes it takes turns in the row
+MOUSE_LEFT_CRIT_MIN = 60        # and below this, it is red
+DRAIN_MIN_DROP     = 3          # percent fallen before a rate is believed
 
 # The bottom row cycles (see ROW_PUMP and friends). Every mode right-aligns on
 # the same 200px edge the two rows above do, so the column does not jump as it
@@ -194,11 +203,6 @@ MOUSE_BATT_CRIT    = 10         # and at or below this, red
 # shifted left by exactly the character it gained and the one its unit lost.
 PC_COL_FRAME       = 102
 PC_COL_FRAME_UNIT  = 184
-# Low / current / high across the row, at full size. Three four-character
-# fields in the 16px font is 192 of the row's 200 pixels - which is exactly
-# why that mode has no label. See _draw_fps_range_row.
-PC_COL_RANGE       = 0
-PC_RANGE_STEP      = 68         # 4 characters, plus 4px of air
 
 GRAPH_X            = 8          # matches the coolant number's left edge
 GRAPH_W            = 304        # both margins are 8px, same as the PC panel's right edge
@@ -295,8 +299,6 @@ pc_gpu_w     = None
 # capture. All None when nothing is - the bridge does not invent a frame rate
 # for an idle desktop, and neither does this.
 pc_fps       = None    # current, frames per second
-pc_fps_low   = None    # 1% low
-pc_fps_high  = None    # 99th percentile
 pc_frame_ms  = None    # frame time, milliseconds
 pc_bound     = None    # "C" or "G": which of the two is holding frames back
 # What the mouse says about itself, when the bridge is asking one. None when
@@ -569,9 +571,9 @@ coolant_c = None
 #
 # The next five are frame metrics for whatever is rendering on the PC, which
 # the bottom row of the header takes turns between: the current frame rate,
-# its 1% low and 99th percentile, the frame time in milliseconds, and "C" or
-# "G" for which of the two is holding frames back ("-" for neither, which is
-# what a frame cap or vsync looks like).
+# its 1% low and 99th percentile (sent, but no longer shown here), the frame
+# time in milliseconds, and "C" or "G" for which of the two is holding frames
+# back ("-" for neither, which is what a frame cap or vsync looks like).
 #
 # The last four are the mouse, from a bridge that has been asked to read
 # one: the DPI in use, the battery level in percent, "C" while it is
@@ -689,7 +691,7 @@ def _handle_query(line):
 
 def _handle_line(line):
     global pc_cpu, pc_gpu, pc_pump, pc_cpu_w, pc_gpu_w, pc_last_ms, _idle_ms
-    global pc_fps, pc_fps_low, pc_fps_high, pc_frame_ms, pc_bound
+    global pc_fps, pc_frame_ms, pc_bound
     global pc_dpi, pc_mouse_batt, pc_mouse_chg, pc_mouse_hz
     if line[:1] == "?":
         _handle_query(line)
@@ -703,8 +705,6 @@ def _handle_line(line):
     pc_cpu_w = _parse_field(parts, 4, 0, 2000)
     pc_gpu_w = _parse_field(parts, 5, 0, 2000)
     pc_fps = _parse_field(parts, 6, 0, 9999)
-    pc_fps_low = _parse_field(parts, 7, 0, 9999)
-    pc_fps_high = _parse_field(parts, 8, 0, 9999)
     pc_frame_ms = _parse_field(parts, 9, 0, 1000)
     pc_bound = _parse_flag(parts, 10, ("C", "G"))
     pc_dpi = _parse_field(parts, 11, 1, 99999)
@@ -765,14 +765,16 @@ def pc_link_fresh():
 # checked on hardware, so if it turns out to be the other one, swap the index
 # rather than the wiring.
 #
-# A button does its job once it has been held for BUTTON_HOLD_MS, and says so
-# while it is: a box across the middle of the screen names what is about to
-# happen and a bar under the name fills as the hold goes on. That is the
-# debounce - a stray read cannot hold anything for half a second - and it is
-# also the answer to whether a press is registering at all, which a silent
-# debounce never gave. Letting go before the bar is full does nothing.
+# A button does its job once it has been held for BUTTON_HOLD_MS, and shows it
+# while it is: whatever it is about to change starts to come apart - the
+# bottom row for the row button, the graphs for zoom, the whole screen for
+# sleep - worse the longer the hold goes on, and the moment it acts the new
+# state glitches into place. That is the debounce - a stray read cannot hold
+# anything for half a second - and it is also the answer to whether a press is
+# registering at all, which a silent debounce never gave. Letting go early
+# lets it settle back as it was.
 #
-# While dark, all four are equivalent and there is nothing to show a bar on:
+# While dark, all four are equivalent and there is nothing to tear:
 # any of them held for BUTTON_WAKE_MS wakes the panel, and that press is then
 # spent - it has to be let go before a button does anything else, so the
 # press that woke the panel is not also the first of whatever that button
@@ -799,7 +801,6 @@ _btn_held = -1          # which button, or -1
 _btn_held_ms = 0        # how long it has been held
 _btn_up_ms = 0          # how long it has read released since
 _btn_spent = False      # it has done its job and is waiting to be let go
-_btn_shown = False      # its notice is on the screen
 _btn_last_ms = None     # ticks at the last look, to measure the next against
 
 _standby = False
@@ -825,17 +826,16 @@ _zoom_level = 0   # index into ZOOM_LEVELS/ZOOM_POINTS/ZOOM_LABELS; 0 = full win
 # order, and a line in `_row_has_data`.
 ROW_PUMP      = 0   # pump RPM
 ROW_FPS       = 1   # current frame rate, and what is limiting it
-ROW_FPS_RANGE = 2   # 1% low / current / 99th percentile
-ROW_FRAME     = 3   # frame time in milliseconds
-ROW_MOUSE     = 4   # mouse DPI and battery level
+ROW_FRAME     = 2   # frame time in milliseconds
+ROW_MOUSE     = 3   # mouse DPI, polling rate and battery level
 # What the notice calls each of them, and what monitor_settings.py may.
-_ROW_NAMES = ("PUMP", "FPS", "RANGE", "FRAME", "MOUSE")
+_ROW_NAMES = ("PUMP", "FPS", "FRAME", "MOUSE")
 
 # What the row steps through by itself, in this order, ROW_ROTATE_MS apiece.
 # A mode with nothing to show is passed over, so with no game running and no
 # mouse being read this is the pump and nothing else - see _rotate_row. The
 # button reaches every mode whatever is listed here.
-ROW_ROTATION = (ROW_PUMP, ROW_FPS, ROW_FPS_RANGE, ROW_FRAME, ROW_MOUSE)
+ROW_ROTATION = (ROW_PUMP, ROW_FPS, ROW_FRAME, ROW_MOUSE)
 
 # One Pico's own choice of both, in a `monitor_settings.py` at the root of its
 # filesystem - which a deploy leaves alone, since it did not put it there:
@@ -866,11 +866,19 @@ _row_slot = 0       # where in ROW_ROTATION the rotation has got to
 # measured against ticks_ms, for the reason _idle_ms is.
 _row_dwell_ms = 0
 
-# Time left on the notice across the middle of the screen, if one is up - see
-# _show_notice. Counted down by the main loop, like the others; a button
-# being held keeps topping it up.
-_notice_ms = 0
-_notice_bar_px = 0      # how much of its bar is filled in
+# What a held button is about to change, torn as badly as the hold has got,
+# and then healing over GLITCH_MS once it has acted or been let go. The
+# drawing code asks _torn() whether its part of the screen is torn.
+TEAR_ROW    = 1     # the bottom header row
+TEAR_GRAPHS = 2     # both graphs
+TEAR_HEADER = 4     # the coolant number and the CPU / GPU rows
+GLITCH_MAX  = GLITCH_STEPS // 2
+# What each button tears: zoom the graphs, sleep everything, the row its row.
+_BUTTON_TEARS = (TEAR_GRAPHS, TEAR_ROW | TEAR_GRAPHS | TEAR_HEADER, TEAR_ROW)
+_tear_what = 0
+_tear_level = 0
+_settle_ms = 0          # time left of the tear healing
+_row_banner_ms = 0      # time left of ROTATING in the row
 
 # Set when standby was entered by the sleep-now button rather than the idle
 # timeout - see leave_standby's use of it below.
@@ -890,8 +898,8 @@ def _standby_due():
 
 
 def enter_standby(manual=False):
-    global _standby, _manual_sleep, _notice_ms
-    _notice_ms = 0
+    global _standby, _manual_sleep, _tear_what, _tear_level, _settle_ms, _row_banner_ms
+    _tear_what = _tear_level = _settle_ms = _row_banner_ms = 0
     _standby = True
     _manual_sleep = manual
     # Backlight first: the panel may show anything on its way into sleep, and
@@ -917,75 +925,57 @@ def leave_standby():
         tft.backlight.value(1)
 
 
-# The notice: one line of the big font and a bar under it, in a box in the
-# middle of the temperature graph.
-NOTICE_W     = 160
-NOTICE_H     = 56
-NOTICE_X     = (W - NOTICE_W) // 2
-NOTICE_Y     = G1_Y + (G1_H - NOTICE_H) // 2
-NOTICE_BAR_X = 8
-NOTICE_BAR_Y = 44
-NOTICE_BAR_W = NOTICE_W - 2 * NOTICE_BAR_X
-NOTICE_BAR_H = 6
-
-
-def _show_notice(text):
-    """
-    Put a word across the middle of the screen, over an empty bar.
-
-    It is what a held button shows: what the button is about to do, and - as
-    _fill_notice_bar is called - how much longer it has to be held to do it.
-
-    Built in the graph buffer, which is scratch between graph redraws, and
-    blitted over the temperature graph. Nothing cleans it up: the main loop
-    holds the graphs still while `_notice_ms` is running and redraws them the
-    moment it runs out, which puts back everything underneath.
-    """
-    global _notice_ms, _notice_bar_px
-    nbytes = NOTICE_W * NOTICE_H * 2
-    _buf_fill(graph_buf, BG, nbytes)
-    _buf_hline(graph_buf, 0, 0, NOTICE_W, TEXT_DIM, NOTICE_W, NOTICE_H)
-    _buf_hline(graph_buf, 0, NOTICE_H - 1, NOTICE_W, TEXT_DIM, NOTICE_W, NOTICE_H)
-    _buf_vrun(graph_buf, 0, 0, NOTICE_H - 1, TEXT_DIM, NOTICE_W, NOTICE_H)
-    _buf_vrun(graph_buf, NOTICE_W - 1, 0, NOTICE_H - 1, TEXT_DIM, NOTICE_W, NOTICE_H)
-    _buf_text(graph_buf, font_big, text,
-              (NOTICE_W - len(text) * font_big.WIDTH) // 2, 6,
-              TEXT_BRIGHT, BG, NOTICE_W, NOTICE_H)
-    for dy in range(NOTICE_BAR_H):
-        _buf_hline(graph_buf, NOTICE_BAR_X, NOTICE_BAR_Y + dy, NOTICE_BAR_W,
-                   GRID, NOTICE_W, NOTICE_H)
-    tft.blit_buffer(memoryview(graph_buf)[:nbytes], NOTICE_X, NOTICE_Y,
-                    NOTICE_W, NOTICE_H)
-    _notice_bar_px = 0
-    _notice_ms = NOTICE_MS
-
-
-def _fill_notice_bar(done_ms, of_ms):
-    """Fill the notice's bar up to `done_ms` of `of_ms`, drawing only the new part."""
-    global _notice_bar_px
-    px = NOTICE_BAR_W if done_ms >= of_ms else done_ms * NOTICE_BAR_W // of_ms
-    if px > _notice_bar_px:
-        tft.fill_rect(NOTICE_X + NOTICE_BAR_X + _notice_bar_px,
-                      NOTICE_Y + NOTICE_BAR_Y, px - _notice_bar_px,
-                      NOTICE_BAR_H, TEXT_BRIGHT)
-        _notice_bar_px = px
-
-
 def _cycle_zoom():
     """
-    Step to the next window in ZOOM_LEVELS, wrapping back to the full one,
-    and redraw right away - the point of a button for this is that it
-    reacts now, not up to GRAPH_PERIOD_MS later.
+    Step to the next window in ZOOM_LEVELS, wrapping back to the full one. The
+    glitch that follows is what draws it - at once, not up to GRAPH_PERIOD_MS
+    later, which is the point of a button for this.
     """
-    global _zoom_level, _notice_ms
+    global _zoom_level
     _zoom_level = (_zoom_level + 1) % len(ZOOM_LEVELS)
-    _notice_ms = 0                    # the redraw below is about to cover it
-    _push_live()
-    try:
-        draw_temp_graph()
-        draw_power_graph()
-    finally:
-        _pop_live()
+
+
+def _torn(part):
+    """How badly `part`, one of the TEAR_ bits, is torn right now: 0 for not."""
+    return _tear_level if _tear_what & part else 0
+
+
+def _redraw(what):
+    """Draw the parts in `what` again, as torn as they now are."""
+    if _standby or not what:
+        return
+    if what & (TEAR_ROW | TEAR_HEADER) and draw_pc_panel():
+        tft.blit_buffer(pc_buf, PC_X, PC_Y, PC_BUF_W, PC_BUF_H)
+    if what & TEAR_HEADER and draw_temperature(coolant_c):
+        tft.blit_buffer(temp_buf, TEMP_BUF_SCREEN_X, TEMP_BUF_SCREEN_Y,
+                        TEMP_BUF_W, TEMP_BUF_H)
+    if what & TEAR_GRAPHS:
+        _push_live()
+        try:
+            draw_temp_graph()
+            draw_power_graph()
+        finally:
+            _pop_live()
+
+
+def _set_tear(what, level):
+    global _tear_what, _tear_level
+    if _tear_what and what != _tear_what and _tear_level:
+        old = _tear_what
+        _tear_level = 0
+        _redraw(old)                    # put the other part back as it was
+    if what == _tear_what and level == _tear_level:
+        return
+    _tear_what, _tear_level = what, level
+    _redraw(what)
+
+
+def _settle(what, level=GLITCH_MAX):
+    """Let `what` heal from `level`, over that share of GLITCH_MS."""
+    global _settle_ms, _tear_level
+    _settle_ms = GLITCH_MS * level // GLITCH_MAX
+    _tear_level = -1                    # draw it again, whatever was there
+    _set_tear(what, level)
 
 
 def _row_after_press():
@@ -1003,11 +993,7 @@ def _row_after_press():
 
 def _cycle_row_mode():
     """
-    The row button's job.
-
-    The row is not redrawn here: `_row_mode` is part of `draw_pc_panel`'s cache
-    key, so the panel notices on the next tick of the main loop. The graphs,
-    which _cycle_zoom does have to force, are on a slower timer of their own.
+    The row button's job. Drawn by the glitch that follows, like the zoom.
     """
     global _row_mode, _row_auto
     _row_auto, _row_mode = _row_after_press()
@@ -1021,8 +1007,6 @@ def _row_has_data(mode):
         return pc_pump is not None
     if mode == ROW_FPS:
         return pc_fps is not None
-    if mode == ROW_FPS_RANGE:
-        return pc_fps_low is not None or pc_fps_high is not None
     if mode == ROW_MOUSE:
         return pc_dpi is not None or pc_mouse_batt is not None
     return pc_frame_ms is not None
@@ -1097,32 +1081,23 @@ def _poll_standby():
         enter_standby()
 
 
-def _button_label(index):
-    """What holding this button is about to do, for the notice to say."""
-    if index == BTN_ZOOM:
-        return "ZOOM " + ZOOM_LABELS[(_zoom_level + 1) % len(ZOOM_LEVELS)]
-    if index == BTN_SLEEP:
-        return "SLEEP"
-    rotating, mode = _row_after_press()
-    return "ROTATING" if rotating else _ROW_NAMES[mode]
-
-
 def _button_action(index):
     """
-    Do a button's job, and decide what becomes of the notice it was held
-    under: zooming redraws the graphs over it and sleeping turns the panel
-    off, which leaves the row button. Going back to rotating keeps its word up
-    for a moment longer, because nothing else on the screen need change;
-    stepping to a mode shows on the row, so that notice goes at once.
+    Do a button's job, and glitch its result into place. Going back to
+    rotating need not change what the row shows, so the row says ROTATING for
+    a moment first.
     """
-    global _notice_ms
+    global _row_banner_ms
     if index == BTN_ZOOM:
         _cycle_zoom()
+        _settle(TEAR_GRAPHS)
     elif index == BTN_SLEEP:
         enter_standby(manual=True)
     else:
         _cycle_row_mode()
-        _notice_ms = NOTICE_MS if _row_auto else 1
+        if _row_auto:
+            _row_banner_ms = ROTATING_MS
+        _settle(TEAR_ROW)
 
 
 def _poll_buttons():
@@ -1133,8 +1108,8 @@ def _poll_buttons():
     See the top of this section for the rules; this is them, in order: no
     button down, a button newly down, a button still down.
     """
-    global _btn_held, _btn_held_ms, _btn_up_ms, _btn_spent, _btn_shown
-    global _btn_last_ms, _notice_ms
+    global _btn_held, _btn_held_ms, _btn_up_ms, _btn_spent
+    global _btn_last_ms, _settle_ms
 
     now = time.ticks_ms()
     elapsed = 0 if _btn_last_ms is None else time.ticks_diff(now, _btn_last_ms)
@@ -1154,21 +1129,19 @@ def _poll_buttons():
         _btn_up_ms += elapsed
         if _btn_up_ms < BUTTON_RELEASE_MS:
             return                    # a flicker, or not let go for long yet
-        if _btn_shown and not _btn_spent:
-            _notice_ms = 1            # given up on: take its notice down
+        if not _btn_spent and _tear_level > 0:
+            _settle(_tear_what, _tear_level)    # given up on: let it heal
         _btn_held = -1
         _btn_spent = False
-        _btn_shown = False
         return
 
     if down != _btn_held:
-        if _btn_shown and not _btn_spent:
-            _notice_ms = 1            # swapped for another button mid-hold
+        if not _btn_spent and _tear_level > 0:
+            _settle(_tear_what, _tear_level)    # swapped for another mid-hold
         _btn_held = down
         _btn_held_ms = 0
         _btn_up_ms = 0
         _btn_spent = False
-        _btn_shown = False
         return
 
     _btn_up_ms = 0
@@ -1184,14 +1157,13 @@ def _poll_buttons():
     if down > BTN_ROW:
         return
 
-    if not _btn_shown:
-        _show_notice(_button_label(down))
-        _btn_shown = True
-    _notice_ms = NOTICE_MS            # keeps the graphs off it while held
-    _fill_notice_bar(_btn_held_ms, BUTTON_HOLD_MS)
     if _btn_held_ms >= BUTTON_HOLD_MS:
         _btn_spent = True
         _button_action(down)
+    else:
+        _settle_ms = 0
+        _set_tear(_BUTTON_TEARS[down],
+                  1 + _btn_held_ms * GLITCH_MAX // BUTTON_HOLD_MS)
 
 # =========================================================
 # STATIC SCREEN (drawn once directly to the display)
@@ -1213,19 +1185,22 @@ def draw_temperature(temp):
 
     # Dashes around the decimal point, so they sit where the digits would.
     temp_text = "--.-" if temp is None else "{:4.1f}".format(temp)
-    if temp_text == _last_temp_key:
+    torn = _torn(TEAR_HEADER)
+    key = (temp_text, torn)
+    if key == _last_temp_key:
         return False
-    _last_temp_key = temp_text
+    _last_temp_key = key
 
     _buf_fill(temp_buf, BG)
     color = STALE if temp is None else temp_color(temp)
 
-    _buf_text(temp_buf, font_big, temp_text, 0, TEMP_INSET_Y,
-              color, BG, TEMP_BUF_W, TEMP_BUF_H)
+    _gtext(temp_buf, TEMP_BUF_W, TEMP_BUF_H, font_big, temp_text, 0, TEMP_INSET_Y,
+           color, torn)
 
     deg_x = len(temp_text) * font_big.WIDTH + 4
-    _buf_text(temp_buf, font_med, "C", deg_x, 8, TEXT_DIM, BG,
-              TEMP_BUF_W, TEMP_BUF_H)
+    _gtext(temp_buf, TEMP_BUF_W, TEMP_BUF_H, font_med, "C", deg_x, 8, TEXT_DIM, torn)
+    if torn:
+        _tear(temp_buf, TEMP_BUF_W, 0, TEMP_BUF_H, torn)
     return True
 
 # =========================================================
@@ -1246,19 +1221,14 @@ def _pc_row(label, y, label_color, value_text, value_color, value_unit=None,
             value_x=PC_COL_VALUE, unit_x=PC_COL_VALUE_UNIT):
     # The CPU and GPU labels carry the series colour - that is what identifies
     # the traces on the graphs below, so neither graph needs a legend.
-    _buf_text(pc_buf, font_med, label, 0, y, label_color, BG,
-              PC_BUF_W, PC_BUF_H)
-    _buf_text(pc_buf, font_med, value_text, value_x, y, value_color, BG,
-              PC_BUF_W, PC_BUF_H)
+    _mtext(font_med, label, 0, y, label_color)
+    _mtext(font_med, value_text, value_x, y, value_color)
     if value_unit is not None:
         # The unit belongs to its value, so it is drawn in the same colour.
-        _buf_text(pc_buf, font_small, value_unit, unit_x, y + PC_UNIT_DY,
-                  value_color, BG, PC_BUF_W, PC_BUF_H)
+        _mtext(font_small, value_unit, unit_x, y + PC_UNIT_DY, value_color)
     if watt_text is not None:
-        _buf_text(pc_buf, font_med, watt_text, PC_COL_WATTS, y, watt_color, BG,
-                  PC_BUF_W, PC_BUF_H)
-        _buf_text(pc_buf, font_small, "W", PC_COL_WATTS_UNIT,
-                  y + PC_UNIT_DY, watt_color, BG, PC_BUF_W, PC_BUF_H)
+        _mtext(font_med, watt_text, PC_COL_WATTS, y, watt_color)
+        _mtext(font_small, "W", PC_COL_WATTS_UNIT, y + PC_UNIT_DY, watt_color)
 
 
 def _int_or_none(value):
@@ -1309,33 +1279,6 @@ def _draw_fps_row(y, live):
             value_x=PC_COL_PUMP, unit_x=PC_COL_PUMP_UNIT)
 
 
-def _draw_fps_range_row(y, live):
-    """
-    1% low, current and 99th percentile, all at the size everything else on
-    the panel is drawn at.
-
-    No label, and no room for one: three four-character numbers in the 16px
-    font is 192 of the row's 200 pixels. Shrinking them to buy a caption made
-    the numbers the smallest thing on the display, which for the row whose
-    entire point is the spread is the wrong way round.
-
-    Colour carries what the caption would have said, and it is the same colour
-    language the rest of the panel already uses: the 1% low - the number
-    actually felt as stutter - is warm, the current rate is the bright one in
-    the middle, and the 99th is dim as the least interesting of the three.
-    Left to right is low to high, the order they are quoted in.
-    """
-    for slot, (value, color) in enumerate((
-            (pc_fps_low, HOT),
-            (pc_fps, TEXT_BRIGHT),
-            (pc_fps_high, TEXT_DIM))):
-        shown = _int_or_none(value) if live else None
-        _buf_text(pc_buf, font_med,
-                  NO_VALUE_4 if shown is None else "{:4d}".format(shown),
-                  PC_COL_RANGE + slot * PC_RANGE_STEP, y,
-                  STALE if shown is None else color, BG, PC_BUF_W, PC_BUF_H)
-
-
 def _draw_frame_row(y, live):
     ms = pc_frame_ms if live else None
     _pc_row("FRAME", y, FPS_COL if ms is not None else STALE,
@@ -1367,17 +1310,173 @@ def _thousands(value):
     return short if len(short) <= len(digits) else digits
 
 
-def _draw_mouse_row(y, live):
+# The mouse's battery, and how long it has left.
+#
+# The bridge sends the level as a whole percentage, so the rate is measured
+# between the moments it ticks down rather than off every reading: from the
+# first drop after a charge to the latest, over the time the mouse was awake
+# and answering. A mouse asleep, or a PC switched off, is not drain, and
+# counting it would make a battery look better than it is. A charge starts the
+# measurement again but keeps the last rate, which is the best guess there is
+# until the new one has fallen far enough to stand on its own.
+#
+# Kept in memory and nowhere else: a Pico that restarts learns it again after
+# DRAIN_MIN_DROP percent, which is a while but not a long while.
+_mouse_awake_ms = 0     # time the mouse has been answering, uncharged
+_drain_last = None      # the level last seen, percent
+_drain_from = None      # (level, _mouse_awake_ms) at the first drop since a charge
+_drain_rate = None      # percent per awake hour
+
+
+def _track_drain(elapsed_ms):
+    """One tick of watching the battery go down. Called by the main loop."""
+    global _mouse_awake_ms, _drain_last, _drain_from, _drain_rate
+    if pc_mouse_batt is None or not pc_link_fresh():
+        return
+    level = int(pc_mouse_batt)
+    if pc_mouse_chg:
+        _drain_last, _drain_from = level, None
+        return
+    _mouse_awake_ms += elapsed_ms
+    last = _drain_last
+    if last is None or level > last + 1:
+        # First sight of it, or charged somewhere this did not see.
+        _drain_last, _drain_from = level, None
+    elif level == last - 1:
+        _drain_last = level
+        if _drain_from is None:
+            _drain_from = (level, _mouse_awake_ms)
+        else:
+            fallen = _drain_from[0] - level
+            hours = (_mouse_awake_ms - _drain_from[1]) / 3_600_000
+            if fallen >= DRAIN_MIN_DROP and hours > 0:
+                _drain_rate = fallen / hours
+    elif level < last - 1:
+        # More than a tick at once: used where this could not count the time.
+        # Measure again from here.
+        _drain_last, _drain_from = level, (level, _mouse_awake_ms)
+    # One up is the reading wobbling between two levels, not a charge.
+
+
+def _mouse_left_min(live):
+    """Minutes of use the battery has left, when that is worth showing."""
+    if (not live or _drain_rate is None or pc_mouse_batt is None or pc_mouse_chg):
+        return None
+    left = int(pc_mouse_batt * 60 / _drain_rate)
+    return left if left < MOUSE_LEFT_SHOW_MIN else None
+
+
+# The mouse row's two faces take turns while there is a time left to show:
+# the settings and level for MOUSE_INFO_MS, the time left for MOUSE_LEFT_MS,
+# glitching from one to the other.
+_mouse_ms = 0           # how long the row has been taking turns
+_anim_last_ms = None    # ticks at the last _animate, to measure the next by
+# How corrupted the pc panel row being drawn is, 0 to GLITCH_MAX - set around
+# each row by draw_pc_panel, and read by _mtext underneath it.
+_glitch = 0
+_GLITCH_COLS = (TEXT_BRIGHT, MOUSE_COL, CRIT, PUMP_COL)
+
+
+def _glitch_frame(old, new, t):
+    step = t * GLITCH_STEPS // GLITCH_MS
+    half = GLITCH_STEPS // 2
+    if step < half:
+        return old, step + 1                # coming apart
+    return new, GLITCH_STEPS - step         # and back together as the other
+
+
+def _mouse_face():
+    """(face, glitch): face 0 is the settings and level, 1 the time left."""
+    t = _mouse_ms % (MOUSE_INFO_MS + MOUSE_LEFT_MS + 2 * GLITCH_MS)
+    if t < MOUSE_INFO_MS:
+        return 0, 0
+    t -= MOUSE_INFO_MS
+    if t < GLITCH_MS:
+        return _glitch_frame(0, 1, t)
+    t -= GLITCH_MS
+    if t < MOUSE_LEFT_MS:
+        return 1, 0
+    return _glitch_frame(1, 0, t - MOUSE_LEFT_MS)
+
+
+def _animate():
+    """
+    Everything that moves faster than a tick: a tear healing, ROTATING giving
+    the row back, and the mouse row's turns. Called between the buttons'
+    looks.
+    """
+    global _mouse_ms, _anim_last_ms, _settle_ms, _row_banner_ms
+    now = time.ticks_ms()
+    elapsed = 0 if _anim_last_ms is None else time.ticks_diff(now, _anim_last_ms)
+    _anim_last_ms = now
+    if _row_banner_ms > 0:
+        _row_banner_ms -= elapsed
+        if _row_banner_ms <= 0:
+            _settle(TEAR_ROW)           # and into whatever the rotation shows
+    if _settle_ms > 0:
+        _settle_ms -= elapsed
+        _set_tear(_tear_what, 0 if _settle_ms <= 0
+                  else 1 + (_settle_ms - 1) * GLITCH_MAX // GLITCH_MS)
+    if _row_mode != ROW_MOUSE or _mouse_left_min(pc_link_fresh()) is None:
+        _mouse_ms = 0
+        return
+    _mouse_ms += elapsed
+    if not _standby and draw_pc_panel():
+        tft.blit_buffer(pc_buf, PC_X, PC_Y, PC_BUF_W, PC_BUF_H)
+
+
+def _gtext(buf, bw, bh, font, text, x, y, color, amount):
+    """
+    _buf_text, corrupted as far as `amount` (0 to GLITCH_MAX) says: that share
+    of the characters swapped for others, in the wrong colour and a pixel or
+    two off the line.
+    """
+    if not amount:
+        _buf_text(buf, font, text, x, y, color, BG, bw, bh)
+        return
+    odds = amount * 48                      # out of 256: up to three in four
+    for ch in text:
+        if ch != " " and random.getrandbits(8) < odds:
+            _buf_text(buf, font, chr(33 + random.getrandbits(6)), x,
+                      y + random.getrandbits(2) - 1,
+                      _GLITCH_COLS[random.getrandbits(2)], BG, bw, bh)
+        else:
+            _buf_text(buf, font, ch, x, y, color, BG, bw, bh)
+        x += font.WIDTH
+
+
+def _mtext(font, text, x, y, color):
+    """_gtext into the pc panel, as corrupted as the row being drawn is."""
+    _gtext(pc_buf, PC_BUF_W, PC_BUF_H, font, text, x, y, color, _glitch)
+
+
+def _tear(buf, bw, y, h, amount):
+    """
+    Shift bands of rows y to y + h sideways, wrapping round: more of them,
+    and further, the larger `amount` is.
+    """
+    stride = bw * 2
+    for _ in range(amount * (1 + h // 20)):
+        top = y + random.getrandbits(8) % h
+        shift = (2 + random.getrandbits(3) * amount) * 2
+        if random.getrandbits(1):
+            shift = stride - shift
+        for row in range(top, min(top + 1 + random.getrandbits(2) * (1 + h // 32), y + h)):
+            at = row * stride
+            line = buf[at:at + stride]
+            buf[at:at + stride] = line[shift:] + line[:shift]
+
+
+def _draw_mouse_info(y, live):
     """
     The mouse: its DPI, its polling rate and its battery level, all at full
     size, each with its own unit - and no label on the row.
 
     A label could only name one of the three. Called "DPI", the row left the
     battery level under the wrong heading; "MOUSE" names them all and leaves
-    room for none of them at a size that reads on the panel. So, like the
-    low / current / high row, this one goes without: the units say which
-    number is which, and the two settings' units are in the row's own colour,
-    where a label's would have been.
+    room for none of them at a size that reads on the panel. So this one goes
+    without: the units say which number is which, and the two settings' units
+    are in the row's own colour, where a label's would have been.
 
     The DPI runs from the left edge and the level sits in the column the rows
     above spend on watts. The polling rate goes in what is left between them.
@@ -1404,17 +1503,13 @@ def _draw_mouse_row(y, live):
 
     dpi_text = NO_VALUE_4 if dpi is None else _thousands(dpi)
     left = len(dpi_text) * font_med.WIDTH + 2
-    _buf_text(pc_buf, font_med, dpi_text, 0, y,
-              STALE if dpi is None else TEXT_BRIGHT, BG, PC_BUF_W, PC_BUF_H)
-    _buf_text(pc_buf, font_small, "DPI", left, y + PC_UNIT_DY,
-              STALE if dpi is None else MOUSE_COL, BG, PC_BUF_W, PC_BUF_H)
+    _mtext(font_med, dpi_text, 0, y, STALE if dpi is None else TEXT_BRIGHT)
+    _mtext(font_small, "DPI", left, y + PC_UNIT_DY, STALE if dpi is None else MOUSE_COL)
     left += 3 * font_small.WIDTH
 
     batt_text = NO_VALUE_3 if batt is None else "{:3d}".format(batt)
-    _buf_text(pc_buf, font_med, batt_text, PC_COL_WATTS, y, batt_color, BG,
-              PC_BUF_W, PC_BUF_H)
-    _buf_text(pc_buf, font_small, "%", PC_COL_WATTS_UNIT, y + PC_UNIT_DY,
-              batt_color, BG, PC_BUF_W, PC_BUF_H)
+    _mtext(font_med, batt_text, PC_COL_WATTS, y, batt_color)
+    _mtext(font_small, "%", PC_COL_WATTS_UNIT, y + PC_UNIT_DY, batt_color)
     # Where the level's first character actually is: the field is three wide
     # and right-aligned, so usually a character further in than its column.
     right = PC_COL_WATTS + (3 - len(batt_text.strip())) * font_med.WIDTH
@@ -1430,50 +1525,81 @@ def _draw_mouse_row(y, live):
     if digits_w + unit_w > room:
         unit_w = 0
     x = left + (right - left - digits_w - unit_w) // 2
-    _buf_text(pc_buf, font_med, rate_text, x, y, TEXT_BRIGHT, BG,
-              PC_BUF_W, PC_BUF_H)
+    _mtext(font_med, rate_text, x, y, TEXT_BRIGHT)
     if unit_w:
-        _buf_text(pc_buf, font_small, "HZ", x + digits_w + 1, y + PC_UNIT_DY,
-                  MOUSE_COL, BG, PC_BUF_W, PC_BUF_H)
+        _mtext(font_small, "HZ", x + digits_w + 1, y + PC_UNIT_DY, MOUSE_COL)
 
 
-_ROW_DRAW = (_draw_pump_row, _draw_fps_row, _draw_fps_range_row, _draw_frame_row,
-             _draw_mouse_row)
+def _draw_mouse_left(y, minutes):
+    """The battery's time left: "CHARGE IN 4.2H", and "45M" under the hour."""
+    if minutes >= 600:
+        value = "{:d}H".format(minutes // 60)
+    elif minutes >= 60:
+        value = "{:.1f}H".format(minutes / 60)
+    else:
+        value = "{:d}M".format(minutes)
+    color = CRIT if minutes < MOUSE_LEFT_CRIT_MIN else HOT
+    _mtext(font_med, "CHARGE", 0, y, MOUSE_COL)
+    _mtext(font_small, "IN", 6 * font_med.WIDTH + 2, y + PC_UNIT_DY, MOUSE_COL)
+    _mtext(font_med, value, PC_BUF_W - len(value) * font_med.WIDTH, y, color)
+
+
+def _draw_mouse_row(y, live):
+    global _glitch
+    minutes = _mouse_left_min(live)
+    face, glitch = (0, 0) if minutes is None else _mouse_face()
+    if glitch > _glitch:
+        _glitch = glitch
+    if face:
+        _draw_mouse_left(y, minutes)
+    else:
+        _draw_mouse_info(y, live)
+
+
+def _draw_banner(y, live):
+    """ROTATING across the row, while the button hands it back."""
+    text = "ROTATING"
+    _mtext(font_med, text, (PC_BUF_W - len(text) * font_med.WIDTH) // 2, y, TEXT_BRIGHT)
+
+
+_ROW_DRAW = (_draw_pump_row, _draw_fps_row, _draw_frame_row, _draw_mouse_row)
 
 
 def draw_pc_panel():
     """Returns True if the buffer changed and needs blitting."""
-    global _last_pc_key
+    global _last_pc_key, _glitch
 
     live = pc_link_fresh()
     # Only what the current mode actually shows goes in the key. A frame rate
     # moving while the row is on the pump is not a reason to redraw, and at
     # 250ms a tick that would otherwise be most of them.
-    if _row_mode == ROW_PUMP:
+    if _row_banner_ms > 0:
+        bottom = None
+    elif _row_mode == ROW_PUMP:
         bottom = (_int_or_none(pc_pump),)
     elif _row_mode == ROW_FPS:
         bottom = (_int_or_none(pc_fps), pc_bound)
-    elif _row_mode == ROW_FPS_RANGE:
-        bottom = (_int_or_none(pc_fps_low), _int_or_none(pc_fps),
-                  _int_or_none(pc_fps_high))
     elif _row_mode == ROW_FRAME:
         bottom = (None if pc_frame_ms is None else round(pc_frame_ms, 1),)
     else:
+        minutes = _mouse_left_min(live)
         bottom = (_int_or_none(pc_dpi), _int_or_none(pc_mouse_batt), pc_mouse_chg,
-                  _int_or_none(pc_mouse_hz))
+                  _int_or_none(pc_mouse_hz), minutes,
+                  None if minutes is None else _mouse_face())
 
     key = (live, _row_mode,
            None if pc_cpu is None else int(pc_cpu),
            None if pc_gpu is None else int(pc_gpu),
            None if pc_cpu_w is None else int(pc_cpu_w),
            None if pc_gpu_w is None else int(pc_gpu_w),
-           bottom)
+           bottom, _torn(TEAR_ROW), _torn(TEAR_HEADER))
     if key == _last_pc_key:
         return False
     _last_pc_key = key
 
     _buf_fill(pc_buf, BG)
 
+    _glitch = _torn(TEAR_HEADER)
     for label, color, temp, watts, y in (
             ("CPU", CPU_COL, pc_cpu, pc_cpu_w, PC_ROW_Y[0]),
             ("GPU", GPU_COL, pc_gpu, pc_gpu_w, PC_ROW_Y[1])):
@@ -1484,8 +1610,15 @@ def draw_pc_panel():
                     TEXT_BRIGHT if watts is not None else STALE)
         else:
             _pc_row(label, y, STALE, NO_VALUE_4, STALE, "C", NO_VALUE_3, STALE)
+        if _glitch:
+            _tear(pc_buf, PC_BUF_W, y, 16, _glitch)
 
-    _ROW_DRAW[_row_mode](PC_ROW_Y[2], live)
+    y = PC_ROW_Y[2]
+    _glitch = _torn(TEAR_ROW)
+    (_draw_banner if _row_banner_ms > 0 else _ROW_DRAW[_row_mode])(y, live)
+    if _glitch:
+        _tear(pc_buf, PC_BUF_W, y, 16, _glitch)
+    _glitch = 0
     return True
 
 # =========================================================
@@ -1808,6 +1941,9 @@ def draw_temp_graph():
         _scale_labels(graph_buf, bw, bh, lo_min, lo_span, "C",
                      temp_color(newest) if newest is not None else NORMAL,
                      right=True)
+    torn = _torn(TEAR_GRAPHS)
+    if torn:
+        _tear(graph_buf, bw, 0, bh, torn)
     tft.blit_buffer(memoryview(graph_buf)[:_G1_BYTES], GRAPH_X, G1_Y, bw, bh)
 
 
@@ -1839,6 +1975,9 @@ def draw_power_graph():
     window_x = bw - 2 - len(window_text) * font_small.WIDTH
     _buf_text_halo(graph_buf, font_small, window_text, window_x, 1,
                    TEXT_DIM, PANEL, bw, bh)
+    torn = _torn(TEAR_GRAPHS)
+    if torn:
+        _tear(graph_buf, bw, 0, bh, torn)
     tft.blit_buffer(memoryview(graph_buf)[:_G2_BYTES], GRAPH_X, G2_Y, bw, bh)
 
 # =========================================================
@@ -1888,7 +2027,7 @@ def _pop_live():
 # MAIN
 # =========================================================
 def main():
-    global _idle_ms, _notice_ms, coolant_c
+    global _idle_ms, coolant_c
 
     draw_static_screen()
 
@@ -1910,14 +2049,9 @@ def main():
         _idle_ms += elapsed
         last_tick = now
 
-        # Before the buttons are looked at, so that a notice one of them puts
-        # up this tick gets its whole time.
-        notice_up = _notice_ms > 0
-        if notice_up:
-            _notice_ms -= elapsed
-
         _poll_standby()
         _rotate_row(elapsed)
+        _track_drain(elapsed)
 
         # None is a thermistor that is not there. Nothing is carried over from
         # before it went: a number left on the display, or handed to the PC,
@@ -1951,12 +2085,9 @@ def main():
             if time.ticks_diff(now, next_fine_bucket_ms) >= 0:   # fell behind
                 next_fine_bucket_ms = time.ticks_add(now, FINE_BUCKET_MS)
         # The timer is advanced even while dark, so it cannot fall so far
-        # behind that ticks_diff stops meaning anything. A notice sits on top
-        # of the temperature graph, so the graphs wait for it - and are drawn
-        # the moment it is over, on time or not, since that is what clears it.
-        if (time.ticks_diff(now, next_graph_ms) >= 0
-                or (notice_up and _notice_ms <= 0)):
-            if not _standby and _notice_ms <= 0:
+        # behind that ticks_diff stops meaning anything.
+        if time.ticks_diff(now, next_graph_ms) >= 0:
+            if not _standby:
                 _push_live()
                 try:
                     draw_temp_graph()
@@ -1972,6 +2103,7 @@ def main():
             time.sleep_ms(BUTTON_POLL_MS)
             waited += BUTTON_POLL_MS
             _poll_buttons()
+            _animate()
 
 
 # Imported by firmware/main.py on the device, which then calls main(), and by

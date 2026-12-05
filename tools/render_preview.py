@@ -21,9 +21,10 @@ Usage:
     python tools/render_preview.py [output.png] [--row MODE]
 
 `--row` picks what the bottom header row shows - `pump` (the default), `fps`,
-`range`, `frame` or `mouse` - so the modes that need a game running, or a
-particular mouse, can be checked without one. The output defaults to
-`preview.png` in the current directory.
+`frame`, `mouse`, or `empty` for the mouse row's other face, the battery's
+time left - so the modes that need a game running, or a particular mouse,
+can be checked without one. The output defaults to `preview.png` in the
+current directory.
 
 Run this after any display-related change instead of hand-checking layout
 on hardware. The README's animation is tools/render_demo.py, which imports
@@ -46,7 +47,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 FIRMWARE_DIR = REPO_ROOT / "firmware"
-ROW_NAMES = ("pump", "fps", "range", "frame", "mouse")
+ROW_NAMES = ("pump", "fps", "frame", "mouse")
 
 sys.path.insert(0, str(FIRMWARE_DIR / "lib"))
 sys.path.insert(0, str(REPO_ROOT / "firmware-src"))
@@ -266,11 +267,8 @@ def seed(row_mode=0):
     monitor.pc_gpu_w = gpu_w_hist[-1]
 
     # Frame metrics for the modes the bottom row cycles through. A GPU-limited
-    # game at a high refresh rate, which is the case the layout has to survive:
-    # four digits in every field and both percentiles present.
+    # game at a high refresh rate, which is the case the layout has to survive.
     monitor.pc_fps = 165
-    monitor.pc_fps_low = 98
-    monitor.pc_fps_high = 187
     monitor.pc_frame_ms = 1000.0 / monitor.pc_fps
     monitor.pc_bound = "G"
 
@@ -309,16 +307,26 @@ def screen():
     return Image.frombytes("RGB", (capture.w, capture.h), pixels.tobytes(), "raw", "BGR;16")
 
 
+def show_time_left(minutes):
+    """Put the mouse row on its other face: a low battery, `minutes` from empty."""
+    monitor.pc_mouse_batt = 18
+    monitor._drain_rate = monitor.pc_mouse_batt * 60 / minutes
+    monitor._mouse_ms = monitor.MOUSE_INFO_MS + monitor.GLITCH_MS
+
+
 def main():
     argv = sys.argv[1:]
-    row_mode = 0
+    row = "pump"
     if "--row" in argv:
         at = argv.index("--row")
-        row_mode = ROW_NAMES.index(argv[at + 1])
+        row = argv[at + 1]
         del argv[at:at + 2]
     out = Path(argv[0]) if argv else Path("preview.png")
 
-    draw_once(seed(row_mode))
+    coolant = seed(ROW_NAMES.index("mouse" if row == "empty" else row))
+    if row == "empty":
+        show_time_left(250)
+    draw_once(coolant)
     out.parent.mkdir(parents=True, exist_ok=True)
     screen().save(out)
     print(f"wrote {out}")

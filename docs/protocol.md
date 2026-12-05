@@ -14,12 +14,13 @@ e.g.  T,64.5,71.0,1532,142,318,144,98,171,6.9,G,1600,87,-,4000
       T,64.5,71.0,1532,142,318                  (an older bridge; frame modes show dashes)
 ```
 
-`<bound>` is `C`, `G` or `-` for which of the two is limiting the frame rate. `<dpi>`,
-`<mouseBatt>` and `<mouseHz>` are the mouse's DPI, battery percentage and polling rate, and
-`<mouseChg>` is `C` while it is charging; all four are `-` unless the bridge is reading a
-mouse. Every field after `<gpuW>` was appended rather than inserted, which is what lets a
-display running older firmware go on working against a bridge that has learned to send
-more.
+`<low>` and `<high>` are the 1% low and 99th percentile frame rates; current firmware no
+longer shows them, and an older one still does. `<bound>` is `C`, `G` or `-` for which of
+the two is limiting the frame rate. `<dpi>`, `<mouseBatt>` and `<mouseHz>` are the mouse's
+DPI, battery percentage and polling rate, and `<mouseChg>` is `C` while it is charging; all
+four are `-` unless the bridge is reading a mouse. Every field after `<gpuW>` was appended
+rather than inserted, which is what lets a display running older firmware go on working
+against a bridge that has learned to send more.
 
 ## Questions from the bridge
 

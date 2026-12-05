@@ -7,8 +7,9 @@ stepping the bottom row through its modes, zooming the graphs and putting the pa
 sleep](demo.gif)
 
 It plays in real time. The strip under the panel shows which button is held: the row
-button pins the row and steps it through every mode, the zoom button narrows the graphs to
-30 seconds, then the panel is put to sleep and woken, and the last press hands the row back
+button pins the row and steps it through every mode, ending on the mouse, which glitches
+over to its battery's time left and back; the zoom button narrows the graphs to 30
+seconds, then the panel is put to sleep and woken, and the last press hands the row back
 to the rotation. See [The demo animation](development.md#the-demo-animation) for how it is
 made.
 
@@ -38,9 +39,8 @@ alone it rotates, eight seconds a mode:
 | --- | --- |
 | **PUMP** | Pump RPM, red below 300. The one the loop itself cares about |
 | **FPS** | Current frame rate, in the colour of whatever is limiting it, with the unit slot naming that part — `CPU` or `GPU`. Plain, and captioned `FPS`, when neither is saturated |
-| *(unlabelled)* | 1% low, current and 99th percentile. Warm / bright / dim, left to right, low to high — three full-size numbers is the whole row, which is why this one has no caption |
 | **FRAME** | Frame time in milliseconds |
-| `DPI` · `HZ` · `%` | The mouse's DPI, polling rate and battery level, when the bridge is run with `--mouse`. No label here either: each number carries its unit, and the two settings are written in thousands — `1.6K`, `4K`. The level is green while charging, warm from 20% down and red from 10% |
+| `DPI` · `HZ` · `%` | The mouse's DPI, polling rate and battery level, when the bridge is run with `--mouse`. No label: each number carries its unit, and the two settings are written in thousands — `1.6K`, `4K`. The level is green while charging, warm from 20% down and red from 10%. When the battery has less than five hours left, the row glitches over to `CHARGE IN 4.2H` and back every few seconds — see [The mouse](#the-mouse) |
 
 Only modes with something to show get a turn. With nothing rendering, or PresentMon off,
 and no mouse being read, that is the pump alone, so an idle desktop never rotates onto a
@@ -51,9 +51,9 @@ see [Tuning](tuning.md#choosing-the-rotation-on-one-device).
 
 One of the top buttons takes over: the first press pins the row to the pump, each press
 after that steps to the next mode, and the press after the last hands it back to the
-rotation — `ROTATING` stays across the middle of the screen for a moment when it does,
-since going back to it need not change what the row is showing. A pinned mode shows
-dashes when it has nothing to show.
+rotation — the row says `ROTATING` for a moment when it does, since going back to it need
+not change what the row is showing. A pinned mode shows dashes when it has nothing to
+show.
 
 ## Frame metrics
 
@@ -89,6 +89,16 @@ protocol is as documented by [OpenMouse](https://github.com/OpenMouse-Project/mo
 A mouse is one table row where its protocol is already spoken and one file where it is
 not — see [`mouse/`](../pc/hwinfo-pico-bridge-core/src/mouse/mod.rs).
 
+The display works out how long the battery has left by itself. The level only moves in
+whole percent, so it times the drops: from the first one after a charge to the latest,
+counting only the time the mouse was awake and answering, since a mouse asleep or a PC
+switched off is not drain. Once it has seen three percent go, and while the answer is under
+five hours, the row takes turns: three seconds of DPI, rate and level, then it corrupts —
+characters scrambling, bands of the row tearing sideways — into `CHARGE IN` and the time left,
+warm, or red under an hour (`45M`), and back. The rate lives only in the Pico's memory,
+so a Pico that has lost power learns it again; a charge restarts the measurement but keeps
+the last rate until the new one has fallen far enough to replace it.
+
 ## Standby
 
 After five minutes without PC data the panel goes dark — the backlight is what ages here
@@ -109,10 +119,12 @@ waiting out the idle timeout. One of the top two pins and steps the bottom heade
 described above; the remaining one just wakes it, like any button did before.
 
 A button does its job once it has been held for a little over half a second, and shows
-it: a box across the middle of the screen names what is about to happen — `ZOOM 15m`,
-`SLEEP`, the row mode coming next — over a bar that fills as the hold goes on. Letting go
-before the bar is full does nothing. While dark, all four are equivalent: a short press
-of any wakes the panel, and only the press after that does its own job.
+it: whatever it is about to change starts to come apart — characters scrambling, bands of
+it tearing sideways — worse the longer the hold goes on. The row button tears the bottom
+row, zoom tears both graphs, sleep tears the whole screen. The moment it acts, the new
+state glitches into place; letting go early lets it settle back as it was. While dark, all
+four are equivalent: a short press of any wakes the panel, and only the press after that
+does its own job.
 
 How long the row spends on each mode and how long before standby are constants in the
 firmware; see [Tuning](tuning.md).

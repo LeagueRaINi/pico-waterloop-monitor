@@ -32,27 +32,28 @@ BUTTON_NAMES = ("ZOOM", "SLEEP", "ROW", "WAKE")
 ZOOM, SLEEP, ROW, WAKE = range(4)
 
 # (at ms, held for ms, button). Holds run past BUTTON_HOLD_MS, as a hand
-# would. Each mode gets a couple of seconds to be read before the next press.
+# would. Each mode gets a couple of seconds to be read before the next press,
+# and the mouse long enough to show its battery's time left and go back.
 PRESSES = (
     (1_000, 900, ROW),        # stop rotating: pinned to the pump
     (3_500, 900, ROW),        # FPS
-    (6_000, 900, ROW),        # low / current / high
-    (8_500, 900, ROW),        # frame time
-    (11_000, 900, ROW),       # the mouse
-    (14_000, 900, ZOOM),      # 15 minutes
-    (16_500, 900, ZOOM),      # 5
-    (19_000, 900, ZOOM),      # 30 seconds: the graphs visibly scroll
-    (25_000, 1_200, SLEEP),   # dark
-    (28_500, 300, WAKE),      # any button wakes it
-    (31_500, 900, ZOOM),      # back to the full 30 minutes
-    (34_000, 900, ROW),       # and back to rotating, which loops to the start
+    (6_000, 900, ROW),        # frame time
+    (8_500, 900, ROW),        # the mouse, which glitches over to its time left
+    (17_000, 900, ZOOM),      # 15 minutes
+    (19_500, 900, ZOOM),      # 5
+    (22_000, 900, ZOOM),      # 30 seconds: the graphs visibly scroll
+    (28_000, 1_200, SLEEP),   # dark
+    (31_500, 300, WAKE),      # any button wakes it
+    (34_500, 900, ZOOM),      # back to the full 30 minutes
+    (37_000, 900, ROW),       # and back to rotating, which loops to the start
 )
-END_MS = 37_500               # under ROW_ROTATE_MS after that, so it never rotates
+END_MS = 40_500               # under ROW_ROTATE_MS after that, so it never rotates
 
-QUIET_STEP_MS = 250           # one main-loop tick
-BUSY_STEP_MS = 100            # finer around a press, for the bar
-BUSY_BEFORE_MS = 300
-BUSY_AFTER_MS = 1_200
+# The battery is low, and the Pico has already learned how fast it goes.
+BATTERY = 18
+MINUTES_LEFT = 250
+
+FRAME_STEP_MS = 50            # fine enough for every frame of a glitch
 
 SCALE = 2
 STRIP_H = 24                  # before scaling, like the panel
@@ -95,11 +96,6 @@ def held():
     return -1
 
 
-def busy():
-    return any(at - BUSY_BEFORE_MS <= now() < at + length + BUSY_AFTER_MS
-               for at, length, _ in PRESSES)
-
-
 # ---- synthetic PC ---------------------------------------------------------------
 pc = {}
 
@@ -115,9 +111,9 @@ def send_pc_line():
     cpu_w = walk("cpu_w", 30, 170, 12)
     gpu_w = walk("gpu_w", 40, 250, 15)
     fps = walk("fps", 120, 190, 6)
-    m._handle_line("T,{:.1f},{:.1f},{:d},{:.0f},{:.0f},{:.0f},{:.0f},{:.0f},{:.1f},G,1600,87,-,4000".format(
+    m._handle_line("T,{:.1f},{:.1f},{:d},{:.0f},{:.0f},{:.0f},-,-,{:.1f},G,1600,{:d},-,4000".format(
         cpu, gpu, int(walk("pump", 1500, 1580, 8)), cpu_w, gpu_w,
-        fps, fps * 0.62, fps * 1.12, 1000 / fps))
+        fps, 1000 / fps, BATTERY))
 
 
 coolant = [0.0]
@@ -178,7 +174,7 @@ def sleep_ms(ms):
         next_line[0] += 1_000
     if now() >= next_frame[0]:
         snapshot()
-        next_frame[0] = now() + (BUSY_STEP_MS if busy() else QUIET_STEP_MS)
+        next_frame[0] = now() + FRAME_STEP_MS
     if now() >= END_MS:
         raise Done
 
@@ -216,6 +212,7 @@ def main():
     out = Path(sys.argv[1]) if len(sys.argv) > 1 else rp.REPO_ROOT / "docs" / "demo.gif"
 
     coolant[0] = rp.seed()
+    m._drain_rate = BATTERY * 60 / MINUTES_LEFT
     random.seed(7)
     pc.update(cpu=m.pc_cpu, gpu=m.pc_gpu, cpu_w=m.pc_cpu_w, gpu_w=m.pc_gpu_w,
               fps=m.pc_fps, pump=m.pc_pump)

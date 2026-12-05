@@ -43,6 +43,7 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Reading {
     pub dpi: Option<u32>,
+    pub polling_hz: Option<u32>,
     /// Percent.
     pub battery: Option<u8>,
     pub charging: bool,
@@ -295,6 +296,7 @@ mod tests {
             self.0.get_feature(&mut report)?;
             Ok((report[1] != 0).then_some(Reading {
                 dpi: None,
+                polling_hz: None,
                 battery: Some(report[1]),
                 charging: false,
             }))

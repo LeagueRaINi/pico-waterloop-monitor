@@ -54,7 +54,7 @@ takes turns rather than splitting into a fourth too small to read across the roo
 alone it rotates, eight seconds a mode:
 
 ![The five bottom-row modes: pump RPM, frame rate, the low/current/high spread, frame
-time, and the mouse's DPI and battery](docs/row-modes.png)
+time, and the mouse's DPI, polling rate and battery](docs/row-modes.png)
 
 | | |
 | --- | --- |
@@ -62,7 +62,7 @@ time, and the mouse's DPI and battery](docs/row-modes.png)
 | **FPS** | Current frame rate, in the colour of whatever is limiting it, with the unit slot naming that part — `CPU` or `GPU`. Plain, and captioned `FPS`, when neither is saturated |
 | *(unlabelled)* | 1% low, current and 99th percentile. Warm / bright / dim, left to right, low to high — three full-size numbers is the whole row, which is why this one has no caption |
 | **FRAME** | Frame time in milliseconds |
-| `DPI` · `%` | The mouse's DPI and battery level, when the bridge is run with `--mouse`. No label here either: each number carries its unit. The level is green while charging, warm from 20% down and red from 10% |
+| `DPI` · `HZ` · `%` | The mouse's DPI, polling rate and battery level, when the bridge is run with `--mouse`. No label here either: each number carries its unit, and the two settings are written in thousands — `1.6K`, `4K`. The level is green while charging, warm from 20% down and red from 10% |
 
 Only modes with something to show get a turn. With nothing rendering, or PresentMon off,
 and no mouse being read, that is the pump alone, so an idle desktop never rotates onto a
@@ -91,8 +91,9 @@ between frames of a *capped* application to CPU busy time rather than to a wait,
 vsynced 60 fps app reads as CPU-limited. Nothing in the data tells that apart from a real
 CPU limit. It is right where it matters — an application rendering as fast as it can.
 
-The mouse row is the mouse in your hand: the DPI of the stage in use and the battery level,
-read by the bridge when it is run with `--mouse`. Neither is something HWiNFO or Windows
+The mouse row is the mouse in your hand: the DPI of the stage in use, the polling rate and
+the battery level, read by the bridge when it is run with `--mouse`. None of them is
+something HWiNFO or Windows
 knows — a 2.4 GHz receiver is not a Bluetooth device with a battery service, and nothing
 standard says what a DPI setting is — so the bridge speaks the mouse's own HID protocol,
 and only ever to ask: nothing it sends changes a setting. A mouse that has gone to sleep
@@ -298,17 +299,18 @@ After 8 seconds of silence the display greys the PC rows and breaks the graph li
 than inventing values.
 
 ```
-T,<cpu>,<gpu>,<pump>,<cpuW>,<gpuW>,<fps>,<low>,<high>,<frameMs>,<bound>,<dpi>,<mouseBatt>,<mouseChg>\n
+T,<cpu>,<gpu>,<pump>,<cpuW>,<gpuW>,<fps>,<low>,<high>,<frameMs>,<bound>,<dpi>,<mouseBatt>,<mouseChg>,<mouseHz>\n
 
-e.g.  T,64.5,71.0,1532,142,318,144,98,171,6.9,G,1600,87,-
+e.g.  T,64.5,71.0,1532,142,318,144,98,171,6.9,G,1600,87,-,4000
       T,64.5,71.0,1532,142,318                  (an older bridge; frame modes show dashes)
 ```
 
-`<bound>` is `C`, `G` or `-` for which of the two is limiting the frame rate. `<dpi>` and
-`<mouseBatt>` are the mouse's DPI and battery percentage, and `<mouseChg>` is `C` while it
-is charging; all three are `-` unless the bridge is reading a mouse. Every field after
-`<gpuW>` was appended rather than inserted, which is what lets a display running older
-firmware go on working against a bridge that has learned to send more.
+`<bound>` is `C`, `G` or `-` for which of the two is limiting the frame rate. `<dpi>`,
+`<mouseBatt>` and `<mouseHz>` are the mouse's DPI, battery percentage and polling rate, and
+`<mouseChg>` is `C` while it is charging; all four are `-` unless the bridge is reading a
+mouse. Every field after `<gpuW>` was appended rather than inserted, which is what lets a
+display running older firmware go on working against a bridge that has learned to send
+more.
 
 Two questions go the other way, on the same link. The updater asks the first, so that an
 update with nothing to send does not have to stop the display to discover that; the

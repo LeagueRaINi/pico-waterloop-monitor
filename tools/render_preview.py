@@ -283,6 +283,7 @@ main.pc_bound = "G"
 main.pc_dpi = 1600
 main.pc_mouse_batt = 87
 main.pc_mouse_chg = False
+main.pc_mouse_hz = 4000
 main._row_mode = ROW_MODE
 
 main.pc_last_ms = _time.ticks_ms()

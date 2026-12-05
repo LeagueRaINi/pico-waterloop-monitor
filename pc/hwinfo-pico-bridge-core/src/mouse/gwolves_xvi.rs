@@ -84,6 +84,10 @@ fn battery_request(wireless: bool) -> Packet {
     legacy(2, 0x8f, wireless)
 }
 
+fn polling_request(wireless: bool) -> Packet {
+    legacy(2, 0x82, wireless)
+}
+
 fn dpi_stages_request() -> Packet {
     frame(10, 1, 0x81, &[PROFILE, MAX_STAGES])
 }
@@ -117,11 +121,33 @@ fn classify(request: &Packet, reply: &[u8]) -> Answer {
     if reply.len() < PACKET || reply[at] != request[at] {
         return Answer::NotYet;
     }
+    // A frame's reply also carries its addressee and class where they were
+    // sent. Without those, a legacy reply still in the report could pass for
+    // a frame's on the strength of one data byte happening to match.
+    if at == 5 && (reply[2] != request[2] || reply[4] != request[4]) {
+        return Answer::NotYet;
+    }
     match reply[0] {
         STATUS_DONE => Answer::Done,
         STATUS_RECEIVER_ONLY | STATUS_ASLEEP => Answer::Nobody,
         status if status > STATUS_DONE => Answer::Nobody,
         _ => Answer::NotYet,
+    }
+}
+
+/// The polling rate, from the code the mouse keeps for it. Over the cable the
+/// 4 kHz code reads back and means 1 kHz, as it does on G-Wolves' own page.
+fn parse_polling(reply: &Packet, wireless: bool) -> Option<u32> {
+    match reply[4] {
+        8 => Some(125),
+        4 => Some(250),
+        2 => Some(500),
+        1 => Some(1000),
+        32 => Some(2000),
+        64 if wireless => Some(4000),
+        64 => Some(1000),
+        128 => Some(8000),
+        _ => None,
     }
 }
 
@@ -204,6 +230,9 @@ impl Session for XviSession {
             return Ok(None);
         };
         let battery = parse_battery(&battery);
+        let polling_hz = self
+            .ask(&polling_request(self.wireless))?
+            .and_then(|polling| parse_polling(&polling, self.wireless));
         let dpi = match self.ask(&dpi_stages_request())? {
             Some(stages) => self
                 .ask(&active_stage_request())?
@@ -212,6 +241,7 @@ impl Session for XviSession {
         };
         Ok(Some(Reading {
             dpi,
+            polling_hz,
             battery: battery.map(|(percent, _)| percent),
             charging: battery.is_some_and(|(_, charging)| charging),
         }))
@@ -223,12 +253,14 @@ mod tests {
     use super::super::hid::fake::Scripted;
     use super::*;
 
-    /// An HSK Pro behind its 4K receiver: 76%, four stages, the second in use.
+    /// An HSK Pro behind its 4K receiver: 76%, 4 kHz, four stages, the second
+    /// in use.
     fn awake(report: &[u8]) -> Option<Vec<u8>> {
         let mut reply = report.to_vec();
         reply[1] = STATUS_DONE;
         match (report[2], report[3], report[6]) {
             (2, 0x8f, _) => reply[5..7].copy_from_slice(&[0, 76]),
+            (2, 0x82, _) => reply[5] = 64,
             (0, _, 0x81) => reply[8..17].copy_from_slice(&[4, 1, 144, 1, 144, 3, 32, 3, 32]),
             (0, _, 0x82) => reply[8] = 2,
             _ => panic!("not a request this protocol should send: {report:02x?}"),
@@ -243,26 +275,28 @@ mod tests {
     }
 
     #[test]
-    fn a_read_is_three_requests_and_none_of_them_a_write() {
+    fn a_read_is_four_requests_and_none_of_them_a_write() {
         let (hid, sent) = Scripted::device(VENDOR, 0x5807, PACKET + 1, awake);
         let mut session = Xvi.open(hid, &MODELS[0]).expect("its own collection");
         assert_eq!(
             session.read().unwrap(),
             Some(Reading {
                 dpi: Some(800),
+                polling_hz: Some(4000),
                 battery: Some(76),
                 charging: false,
             })
         );
 
-        // As the wire has them, report id first: battery, the stage table,
-        // the stage in use.
+        // As the wire has them, report id first: battery, polling rate, the
+        // stage table, the stage in use.
         let sent = sent.borrow();
         let heads: Vec<&[u8]> = sent.iter().map(|report| &report[..9]).collect();
         assert_eq!(
             heads,
             [
                 [0, 0, 2, 0x8f, 1, 0, 0, 0, 0],
+                [0, 0, 2, 0x82, 1, 0, 0, 0, 0],
                 [0, 0, 0, 2, 10, 1, 0x81, 1, 7],
                 [0, 0, 0, 2, 2, 1, 0x82, 1, 0],
             ]

@@ -271,6 +271,7 @@ pc_bound     = None    # "C" or "G": which of the two is holding frames back
 pc_dpi        = None   # DPI of the stage in use
 pc_mouse_batt = None   # battery, percent
 pc_mouse_chg  = False  # on its cable, charging
+pc_mouse_hz   = None   # polling rate
 pc_last_ms   = None
 
 # =========================================================
@@ -521,8 +522,8 @@ coolant_c = None
 # running it owns stdin, so the PC-side bridge can just write lines to it:
 #
 #     T,<cpu>,<gpu>,<pump>,<cpuW>,<gpuW>,<fps>,<low>,<high>,<frameMs>,<bound>,
-#       <dpi>,<mouseBatt>,<mouseChg>\n
-#         e.g.  "T,64.5,71.0,1532,142,318,144,98,171,6.9,G,1600,87,-"
+#       <dpi>,<mouseBatt>,<mouseChg>,<mouseHz>\n
+#         e.g.  "T,64.5,71.0,1532,142,318,144,98,171,6.9,G,1600,87,-,4000"
 #               "T,-,71.0,-,-,318"
 #
 # CPU and GPU are hotspot temperatures, pump is RPM off the CPU fan header,
@@ -534,9 +535,9 @@ coolant_c = None
 # "G" for which of the two is holding frames back ("-" for neither, which is
 # what a frame cap or vsync looks like).
 #
-# The last three are the mouse, from a bridge that has been asked to read
-# one: the DPI in use, the battery level in percent, and "C" while it is
-# charging.
+# The last four are the mouse, from a bridge that has been asked to read
+# one: the DPI in use, the battery level in percent, "C" while it is
+# charging, and the polling rate in hertz.
 #
 # "-" (or anything unparsable) means that sensor is unavailable.  Trailing
 # fields may be missing entirely, so an older bridge still works - one that
@@ -560,7 +561,7 @@ coolant_c = None
 DEPLOY_RECORD = "/.pico-deploy"
 
 # The longest line the bridge can send, with room to spare: every field at its
-# widest comes to 64 characters. Anything longer is treated as a runaway and
+# widest comes to 69 characters. Anything longer is treated as a runaway and
 # dropped to resync, so this has to grow whenever the protocol does.
 RX_LINE_MAX = 96
 
@@ -651,7 +652,7 @@ def _handle_query(line):
 def _handle_line(line):
     global pc_cpu, pc_gpu, pc_pump, pc_cpu_w, pc_gpu_w, pc_last_ms, _idle_ms
     global pc_fps, pc_fps_low, pc_fps_high, pc_frame_ms, pc_bound
-    global pc_dpi, pc_mouse_batt, pc_mouse_chg
+    global pc_dpi, pc_mouse_batt, pc_mouse_chg, pc_mouse_hz
     if line[:1] == "?":
         _handle_query(line)
         return
@@ -671,6 +672,7 @@ def _handle_line(line):
     pc_dpi = _parse_field(parts, 11, 1, 99999)
     pc_mouse_batt = _parse_field(parts, 12, 0, 100)
     pc_mouse_chg = _parse_flag(parts, 13, ("C",)) is not None
+    pc_mouse_hz = _parse_field(parts, 14, 1, 99999)
     pc_last_ms = time.ticks_ms()
     _idle_ms = 0
 
@@ -1174,26 +1176,53 @@ def _draw_frame_row(y, live):
             value_x=PC_COL_FRAME, unit_x=PC_COL_FRAME_UNIT)
 
 
+def _thousands(value):
+    """
+    1600 -> "1.6K", 4000 -> "4K", 26000 -> "26K": a count the way it is said.
+
+    Left as plain digits where the short form would not be the shorter one -
+    1650 against "1.65K" - and under a thousand, where there is nothing to
+    shorten.
+    """
+    digits = "{:d}".format(value)
+    whole, rest = divmod(value, 1000)
+    if whole == 0:
+        return digits
+    if rest == 0:
+        short = "{:d}K".format(whole)
+    elif rest % 100 == 0:
+        short = "{:d}.{:d}K".format(whole, rest // 100)
+    elif rest % 10 == 0:
+        short = "{:d}.{:02d}K".format(whole, rest // 10)
+    else:
+        return digits
+    return short if len(short) <= len(digits) else digits
+
+
 def _draw_mouse_row(y, live):
     """
-    The mouse's DPI and its battery level, both at full size, each with its
-    own unit - and no label on the row.
+    The mouse: its DPI, its polling rate and its battery level, all at full
+    size, each with its own unit - and no label on the row.
 
-    There are two numbers here and a label could only name one: called "DPI",
-    the row left the battery level under the wrong heading. "MOUSE" would
-    name both, and does not fit: with it, a four-digit DPI, its unit and a
-    two-digit level come to 208 of the row's 200 pixels. Shrinking the DPI
-    to make room was tried and was too small to read on the panel. So, like
-    the low / current / high row, this one goes without: the units say which
-    number is which, and the DPI's is in the row's own colour, where a
-    label's would have been.
+    A label could only name one of the three. Called "DPI", the row left the
+    battery level under the wrong heading; "MOUSE" names them all and leaves
+    room for none of them at a size that reads on the panel. So, like the
+    low / current / high row, this one goes without: the units say which
+    number is which, and the two settings' units are in the row's own colour,
+    where a label's would have been.
 
-    The level sits in the column the rows above spend on watts, and is the
-    one that changes colour: green while it charges, warm when it is getting
-    low and red when the mouse is about to stop.
+    The DPI runs from the left edge and the level sits in the column the rows
+    above spend on watts. The polling rate goes in what is left between them.
+    Both settings are written in thousands - "1.6K", "4K" - because that is
+    how they are said, and because the rate would not fit otherwise. On the
+    rare day it still does not, it gives up its unit, and then its place.
+
+    The level is the one that changes colour: green while it charges, warm
+    when it is getting low and red when the mouse is about to stop.
     """
     dpi = _int_or_none(pc_dpi) if live else None
     batt = _int_or_none(pc_mouse_batt) if live else None
+    rate = _int_or_none(pc_mouse_hz) if live else None
     if batt is None:
         batt_color = STALE
     elif pc_mouse_chg:
@@ -1205,18 +1234,39 @@ def _draw_mouse_row(y, live):
     else:
         batt_color = TEXT_BRIGHT
 
-    # From the row's left edge, the unit following wherever the digits end.
-    dpi_text = NO_VALUE_4 if dpi is None else "{:d}".format(dpi)
+    dpi_text = NO_VALUE_4 if dpi is None else _thousands(dpi)
+    left = len(dpi_text) * font_med.WIDTH + 2
     _buf_text(pc_buf, font_med, dpi_text, 0, y,
               STALE if dpi is None else TEXT_BRIGHT, BG, PC_BUF_W, PC_BUF_H)
-    _buf_text(pc_buf, font_small, "DPI", len(dpi_text) * font_med.WIDTH + 2,
-              y + PC_UNIT_DY, STALE if dpi is None else MOUSE_COL, BG,
+    _buf_text(pc_buf, font_small, "DPI", left, y + PC_UNIT_DY,
+              STALE if dpi is None else MOUSE_COL, BG, PC_BUF_W, PC_BUF_H)
+    left += 3 * font_small.WIDTH
+
+    batt_text = NO_VALUE_3 if batt is None else "{:3d}".format(batt)
+    _buf_text(pc_buf, font_med, batt_text, PC_COL_WATTS, y, batt_color, BG,
               PC_BUF_W, PC_BUF_H)
-    _buf_text(pc_buf, font_med,
-              NO_VALUE_3 if batt is None else "{:3d}".format(batt),
-              PC_COL_WATTS, y, batt_color, BG, PC_BUF_W, PC_BUF_H)
     _buf_text(pc_buf, font_small, "%", PC_COL_WATTS_UNIT, y + PC_UNIT_DY,
               batt_color, BG, PC_BUF_W, PC_BUF_H)
+    # Where the level's first character actually is: the field is three wide
+    # and right-aligned, so usually a character further in than its column.
+    right = PC_COL_WATTS + (3 - len(batt_text.strip())) * font_med.WIDTH
+
+    if rate is None:
+        return
+    rate_text = _thousands(rate)
+    digits_w = len(rate_text) * font_med.WIDTH
+    unit_w = 1 + 2 * font_small.WIDTH
+    room = right - left - 4             # 2px of air either side, at least
+    if digits_w > room:
+        return
+    if digits_w + unit_w > room:
+        unit_w = 0
+    x = left + (right - left - digits_w - unit_w) // 2
+    _buf_text(pc_buf, font_med, rate_text, x, y, TEXT_BRIGHT, BG,
+              PC_BUF_W, PC_BUF_H)
+    if unit_w:
+        _buf_text(pc_buf, font_small, "HZ", x + digits_w + 1, y + PC_UNIT_DY,
+                  MOUSE_COL, BG, PC_BUF_W, PC_BUF_H)
 
 
 _ROW_DRAW = (_draw_pump_row, _draw_fps_row, _draw_fps_range_row, _draw_frame_row,
@@ -1241,7 +1291,8 @@ def draw_pc_panel():
     elif _row_mode == ROW_FRAME:
         bottom = (None if pc_frame_ms is None else round(pc_frame_ms, 1),)
     else:
-        bottom = (_int_or_none(pc_dpi), _int_or_none(pc_mouse_batt), pc_mouse_chg)
+        bottom = (_int_or_none(pc_dpi), _int_or_none(pc_mouse_batt), pc_mouse_chg,
+                  _int_or_none(pc_mouse_hz))
 
     key = (live, _row_mode,
            None if pc_cpu is None else int(pc_cpu),

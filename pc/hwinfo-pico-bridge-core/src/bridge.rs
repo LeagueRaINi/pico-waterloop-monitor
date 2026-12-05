@@ -157,7 +157,7 @@ impl Status {
         let mouse = self.mouse.as_ref();
         let count = |value: Option<u32>| value.map_or_else(|| "-".to_string(), |v| v.to_string());
         format!(
-            "T,{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            "T,{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
             fmt_temp(self.cpu),
             fmt_temp(self.gpu),
             fmt_rpm(self.pump),
@@ -175,6 +175,7 @@ impl Status {
             } else {
                 "-"
             },
+            count(mouse.and_then(|m| m.polling_hz)),
         )
     }
 }

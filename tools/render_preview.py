@@ -20,13 +20,15 @@ Usage:
     pip install pillow
     python tools/render_preview.py [output.png] [--row MODE]
 
-`--row` picks what the bottom header row shows - `pump` (the default, and
-what the README's preview carries), `fps`, `range`, `frame` or `mouse` - so
-the modes that need a game running, or a particular mouse, can be checked
-without one.
+`--row` picks what the bottom header row shows - `pump` (the default), `fps`,
+`range`, `frame` or `mouse` - so the modes that need a game running, or a
+particular mouse, can be checked without one. The output defaults to
+`preview.png` in the current directory.
 
 Run this after any display-related change instead of hand-checking layout
-on hardware, and after any change worth showing in the README.
+on hardware. The README's animation is tools/render_demo.py, which imports
+this for the same shims and synthetic history and then runs the real main
+loop.
 """
 import builtins
 import importlib
@@ -44,17 +46,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 FIRMWARE_DIR = REPO_ROOT / "firmware"
-_ROW_NAMES = ("pump", "fps", "range", "frame", "mouse")
-
-_argv = sys.argv[1:]
-if "--row" in _argv:
-    _at = _argv.index("--row")
-    ROW_MODE = _ROW_NAMES.index(_argv[_at + 1])
-    del _argv[_at:_at + 2]
-else:
-    ROW_MODE = 0
-
-OUT_PATH = Path(_argv[0]) if _argv else REPO_ROOT / "docs" / "preview.png"
+ROW_NAMES = ("pump", "fps", "range", "frame", "mouse")
 
 sys.path.insert(0, str(FIRMWARE_DIR / "lib"))
 sys.path.insert(0, str(REPO_ROOT / "firmware-src"))
@@ -225,12 +217,6 @@ import st7789.config.tft_buttons  # noqa: E402,F401  (import-safety check only)
 
 monitor = importlib.import_module("monitor")  # runs module setup, main() is guarded
 
-# =========================================================
-# Synthetic 30-minute history, shaped like a loop under load: coolant
-# creeping up as CPU/GPU ramp, then the radiators catching up.
-# =========================================================
-random.seed(2)
-
 
 def wander(n, lo, hi, start=None, step=0.05):
     v = start if start is not None else (lo + hi) / 2
@@ -242,89 +228,101 @@ def wander(n, lo, hi, start=None, step=0.05):
     return out
 
 
-n = monitor.HISTORY_POINTS
-cpu_hist = wander(n, 38, 84, start=45)
-gpu_hist = wander(n, 35, 78, start=42)
-loop_hist = wander(n, 24.0, 30.5, start=25.0, step=0.02)
-cpu_w_hist = wander(n, 25, 165, start=60)
-gpu_w_hist = wander(n, 20, 240, start=80)
+def seed(row_mode=0):
+    """
+    Synthetic 30-minute history, shaped like a loop under load: coolant
+    creeping up as CPU/GPU ramp, then the radiators catching up. Plus a game
+    and a mouse, so every bottom-row mode has something to show.
 
-monitor.cpu_s.hist[:] = array("f", cpu_hist)
-monitor.gpu_s.hist[:] = array("f", gpu_hist)
-monitor.loop_s.hist[:] = array("f", loop_hist)
-monitor.cpu_w_s.hist[:] = array("f", cpu_w_hist)
-monitor.gpu_w_s.hist[:] = array("f", gpu_w_hist)
+    Returns the coolant temperature to show.
+    """
+    random.seed(2)
+    n = monitor.HISTORY_POINTS
+    cpu_hist = wander(n, 38, 84, start=45)
+    gpu_hist = wander(n, 35, 78, start=42)
+    loop_hist = wander(n, 24.0, 30.5, start=25.0, step=0.02)
+    cpu_w_hist = wander(n, 25, 165, start=60)
+    gpu_w_hist = wander(n, 20, 240, start=80)
 
-# The fine (30 s level) buffers aren't fed by the main loop here, so seed
-# them too - otherwise the shortest zoom level would render as empty.
-fn = monitor.FINE_POINTS
-monitor.cpu_fine.hist[:] = array("f", wander(fn, 38, 84, start=cpu_hist[-1]))
-monitor.gpu_fine.hist[:] = array("f", wander(fn, 35, 78, start=gpu_hist[-1]))
-monitor.loop_fine.hist[:] = array("f", wander(fn, 24.0, 30.5, start=loop_hist[-1], step=0.02))
-monitor.cpu_w_fine.hist[:] = array("f", wander(fn, 25, 165, start=cpu_w_hist[-1]))
-monitor.gpu_w_fine.hist[:] = array("f", wander(fn, 20, 240, start=gpu_w_hist[-1]))
+    monitor.cpu_s.hist[:] = array("f", cpu_hist)
+    monitor.gpu_s.hist[:] = array("f", gpu_hist)
+    monitor.loop_s.hist[:] = array("f", loop_hist)
+    monitor.cpu_w_s.hist[:] = array("f", cpu_w_hist)
+    monitor.gpu_w_s.hist[:] = array("f", gpu_w_hist)
 
-monitor.pc_cpu = cpu_hist[-1]
-monitor.pc_gpu = gpu_hist[-1]
-monitor.pc_pump = 1540
-monitor.pc_cpu_w = cpu_w_hist[-1]
-monitor.pc_gpu_w = gpu_w_hist[-1]
+    # The fine (30 s level) buffers aren't fed by the main loop here, so seed
+    # them too - otherwise the shortest zoom level would render as empty.
+    fn = monitor.FINE_POINTS
+    monitor.cpu_fine.hist[:] = array("f", wander(fn, 38, 84, start=cpu_hist[-1]))
+    monitor.gpu_fine.hist[:] = array("f", wander(fn, 35, 78, start=gpu_hist[-1]))
+    monitor.loop_fine.hist[:] = array("f", wander(fn, 24.0, 30.5, start=loop_hist[-1], step=0.02))
+    monitor.cpu_w_fine.hist[:] = array("f", wander(fn, 25, 165, start=cpu_w_hist[-1]))
+    monitor.gpu_w_fine.hist[:] = array("f", wander(fn, 20, 240, start=gpu_w_hist[-1]))
 
-# Frame metrics for the modes the bottom row cycles through. A GPU-limited
-# game at a high refresh rate, which is the case the layout has to survive:
-# four digits in every field and both percentiles present.
-monitor.pc_fps = 165
-monitor.pc_fps_low = 98
-monitor.pc_fps_high = 187
-monitor.pc_frame_ms = 1000.0 / monitor.pc_fps
-monitor.pc_bound = "G"
+    monitor.pc_cpu = cpu_hist[-1]
+    monitor.pc_gpu = gpu_hist[-1]
+    monitor.pc_pump = 1540
+    monitor.pc_cpu_w = cpu_w_hist[-1]
+    monitor.pc_gpu_w = gpu_w_hist[-1]
 
-# And a mouse being read, so the rotation in the preview is the full one.
-monitor.pc_dpi = 1600
-monitor.pc_mouse_batt = 87
-monitor.pc_mouse_chg = False
-monitor.pc_mouse_hz = 4000
-monitor._row_mode = ROW_MODE
+    # Frame metrics for the modes the bottom row cycles through. A GPU-limited
+    # game at a high refresh rate, which is the case the layout has to survive:
+    # four digits in every field and both percentiles present.
+    monitor.pc_fps = 165
+    monitor.pc_fps_low = 98
+    monitor.pc_fps_high = 187
+    monitor.pc_frame_ms = 1000.0 / monitor.pc_fps
+    monitor.pc_bound = "G"
 
-monitor.pc_last_ms = _time.ticks_ms()
+    # And a mouse being read, so the rotation is the full one.
+    monitor.pc_dpi = 1600
+    monitor.pc_mouse_batt = 87
+    monitor.pc_mouse_chg = False
+    monitor.pc_mouse_hz = 4000
+    monitor._row_mode = row_mode
 
-# =========================================================
-# Drive exactly what main()'s loop drives, in the same order.
-# =========================================================
-monitor.draw_static_screen()
+    monitor.pc_last_ms = _time.ticks_ms()
+    return loop_hist[-1]
 
-shown = loop_hist[-1]
-monitor.draw_temperature(shown)
-monitor.tft.blit_buffer(monitor.temp_buf, monitor.TEMP_BUF_SCREEN_X, monitor.TEMP_BUF_SCREEN_Y,
-                      monitor.TEMP_BUF_W, monitor.TEMP_BUF_H)
 
-monitor.draw_pc_panel()
-monitor.tft.blit_buffer(monitor.pc_buf, monitor.PC_X, monitor.PC_Y, monitor.PC_BUF_W, monitor.PC_BUF_H)
+def draw_once(coolant):
+    """Drive exactly what main()'s loop drives, in the same order."""
+    monitor.draw_static_screen()
+    monitor.draw_temperature(coolant)
+    monitor.tft.blit_buffer(monitor.temp_buf, monitor.TEMP_BUF_SCREEN_X,
+                            monitor.TEMP_BUF_SCREEN_Y, monitor.TEMP_BUF_W, monitor.TEMP_BUF_H)
+    monitor.draw_pc_panel()
+    monitor.tft.blit_buffer(monitor.pc_buf, monitor.PC_X, monitor.PC_Y,
+                            monitor.PC_BUF_W, monitor.PC_BUF_H)
+    monitor.draw_temp_graph()
+    monitor.draw_power_graph()
 
-monitor.draw_temp_graph()
-monitor.draw_power_graph()
 
-# =========================================================
-# RGB565 big-endian -> PNG.
-# =========================================================
-from PIL import Image  # noqa: E402
+def screen():
+    """The panel as it stands, as an RGB image."""
+    from PIL import Image
 
-pixels = array("H")
-pixels.frombytes(bytes(capture.buf))
-if sys.byteorder == "little":
-    pixels.byteswap()  # array('H') is native-endian; the buffer is big-endian
+    # The buffer is RGB565 big-endian; Pillow's "BGR;16" is the same thing
+    # little-endian, so each pixel's two bytes are swapped on the way.
+    pixels = array("H", bytes(capture.buf))
+    pixels.byteswap()
+    return Image.frombytes("RGB", (capture.w, capture.h), pixels.tobytes(), "raw", "BGR;16")
 
-img = Image.new("RGB", (capture.w, capture.h))
-dst = img.load()
-for y in range(capture.h):
-    row = y * capture.w
-    for x in range(capture.w):
-        v = pixels[row + x]
-        r = (v >> 11) & 0x1F
-        g = (v >> 5) & 0x3F
-        b = v & 0x1F
-        dst[x, y] = ((r * 255) // 31, (g * 255) // 63, (b * 255) // 31)
 
-OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
-img.save(OUT_PATH)
-print(f"wrote {OUT_PATH}")
+def main():
+    argv = sys.argv[1:]
+    row_mode = 0
+    if "--row" in argv:
+        at = argv.index("--row")
+        row_mode = ROW_NAMES.index(argv[at + 1])
+        del argv[at:at + 2]
+    out = Path(argv[0]) if argv else Path("preview.png")
+
+    draw_once(seed(row_mode))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    screen().save(out)
+    print(f"wrote {out}")
+
+
+if __name__ == "__main__":
+    main()

@@ -6,19 +6,21 @@ power, pump RPM and frame metrics pulled from HWiNFO on the PC. The coolant read
 other way too, as an HWiNFO custom sensor, so Windows can run the radiator fans off the
 water rather than off silicon — see [Coolant temperature on the PC](#coolant-temperature-on-the-pc).
 
-![Rendered preview of the display: coolant temperature, CPU/GPU/pump readout, a
-dual-scale temperature graph and a power graph](docs/preview.png)
+![The display running: coolant, CPU/GPU readout and graphs updating, the bottom row
+rotating through its modes, and the buttons zooming the graphs, pinning the row and
+putting the panel to sleep](docs/demo.gif)
 
-The image above is rendered straight from the firmware by
-[`tools/render_preview.py`](tools/render_preview.py) — same drawing code and font
-rasteriser as the device, run against synthetic data on desktop Python with only the
-SPI/GPIO calls stubbed out — so it can't drift from what's actually on the panel. It
-lives outside `firmware/` because the Rust bridge's `include_dir!` copies that whole
-directory to the device verbatim. Re-run it after any display change:
+That is the firmware itself, run on desktop Python by
+[`tools/render_demo.py`](tools/render_demo.py): the same main loop, drawing code and font
+rasteriser as the device, against synthetic data on a simulated clock, with only the
+SPI/GPIO calls stubbed out — so it can't drift from what's actually on the panel. The strip
+underneath shows which button is held; quiet stretches play at four times speed. Re-run it
+after any display change, and use `render_preview.py` for a single still frame:
 
 ```bash
 pip install pillow
-python tools/render_preview.py
+python tools/render_demo.py
+python tools/render_preview.py preview.png --row mouse
 ```
 
 ## Why
@@ -52,9 +54,6 @@ temperature the bare divider works out to.
 The header holds three rows and coolant, CPU and GPU are not negotiable, so the third
 takes turns rather than splitting into a fourth too small to read across the room. Left
 alone it rotates, eight seconds a mode:
-
-![The five bottom-row modes: pump RPM, frame rate, the low/current/high spread, frame
-time, and the mouse's DPI, polling rate and battery](docs/row-modes.png)
 
 | | |
 | --- | --- |

@@ -377,6 +377,18 @@ Constants at the top of [`firmware-src/monitor.py`](firmware-src/monitor.py) (re
 | `STANDBY_AFTER_MS` | Unlinked time before the panel goes dark; `0` keeps it lit |
 | `B` `R0` `R_FIXED` | Thermistor calibration |
 
+The rotation needs no rebuild: a `monitor_settings.py` at the root of the Pico's filesystem
+(copied there with Thonny or `mpremote`) overrides it for that one device, and a deploy
+leaves the file alone. Mode names are `PUMP`, `FPS`, `RANGE`, `FRAME` and `MOUSE`:
+
+```python
+ROW_ROTATION = ("FPS", "MOUSE")
+ROW_ROTATE_MS = 8000
+```
+
+Modes with nothing to show are still passed over, a stalled pump still takes the row, and
+the button still reaches every mode.
+
 ## Notes
 
 `firmware/` is copied to the device root verbatim, which is why the tools sit

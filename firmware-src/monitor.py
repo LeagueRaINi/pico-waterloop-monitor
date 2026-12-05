@@ -828,12 +828,35 @@ ROW_FPS       = 1   # current frame rate, and what is limiting it
 ROW_FPS_RANGE = 2   # 1% low / current / 99th percentile
 ROW_FRAME     = 3   # frame time in milliseconds
 ROW_MOUSE     = 4   # mouse DPI and battery level
+# What the notice calls each of them, and what monitor_settings.py may.
+_ROW_NAMES = ("PUMP", "FPS", "RANGE", "FRAME", "MOUSE")
 
 # What the row steps through by itself, in this order, ROW_ROTATE_MS apiece.
 # A mode with nothing to show is passed over, so with no game running and no
 # mouse being read this is the pump and nothing else - see _rotate_row. The
 # button reaches every mode whatever is listed here.
 ROW_ROTATION = (ROW_PUMP, ROW_FPS, ROW_FPS_RANGE, ROW_FRAME, ROW_MOUSE)
+
+# One Pico's own choice of both, in a `monitor_settings.py` at the root of its
+# filesystem - which a deploy leaves alone, since it did not put it there:
+#
+#     ROW_ROTATION = ("FPS", "MOUSE")
+#     ROW_ROTATE_MS = 8000
+#
+# Names it does not know are skipped, and a file that does not even run is
+# ignored, rather than either stopping the display at boot; a list with no
+# name it knows leaves the rotation as above.
+try:
+    import monitor_settings
+except Exception:
+    monitor_settings = None
+if monitor_settings is not None:
+    ROW_ROTATE_MS = getattr(monitor_settings, "ROW_ROTATE_MS", ROW_ROTATE_MS)
+    _wanted = tuple(_ROW_NAMES.index(str(name).upper())
+                    for name in getattr(monitor_settings, "ROW_ROTATION", ())
+                    if str(name).upper() in _ROW_NAMES)
+    if _wanted:
+        ROW_ROTATION = _wanted
 
 # Rotating by itself, or pinned to one mode by the button.
 _row_auto = ROW_ROTATE_MS > 0
@@ -1416,8 +1439,6 @@ def _draw_mouse_row(y, live):
 
 _ROW_DRAW = (_draw_pump_row, _draw_fps_row, _draw_fps_range_row, _draw_frame_row,
              _draw_mouse_row)
-# What the notice calls each of them, in the same order.
-_ROW_NAMES = ("PUMP", "FPS", "RANGE", "FRAME", "MOUSE")
 
 
 def draw_pc_panel():

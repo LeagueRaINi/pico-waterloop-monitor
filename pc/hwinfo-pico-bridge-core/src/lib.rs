@@ -14,6 +14,7 @@ pub mod cli;
 pub mod control;
 pub mod coolant;
 pub mod frames;
+pub mod mouse;
 pub mod pico;
 pub mod serial;
 pub mod tray;

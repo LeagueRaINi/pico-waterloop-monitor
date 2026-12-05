@@ -68,6 +68,10 @@ pub struct SensorArgs {
     /// Leave the last reading published instead, if it is lost
     #[arg(long, conflicts_with = "coolant_failsafe")]
     pub no_coolant_failsafe: bool,
+
+    /// Show a supported mouse's DPI and battery level on the display
+    #[arg(long)]
+    pub mouse: bool,
 }
 
 /// Whatever is published while the Pico is unreachable is what a fan curve
@@ -112,6 +116,7 @@ impl SensorArgs {
             coolant: self.coolant_sensor,
             coolant_failsafe: (!self.no_coolant_failsafe)
                 .then(|| self.coolant_failsafe.unwrap_or(coolant::DEFAULT_FAILSAFE)),
+            mouse: self.mouse,
             ..Default::default()
         }
     }
@@ -155,6 +160,9 @@ impl SensorArgs {
         if self.no_coolant_failsafe {
             flags.push("--no-coolant-failsafe".to_string());
         }
+        if self.mouse {
+            flags.push("--mouse".to_string());
+        }
         flags
     }
 }
@@ -196,6 +204,7 @@ mod tests {
             "--coolant-sensor",
             "--coolant-failsafe",
             "55",
+            "--mouse",
         ]);
 
         let flags = original.to_flags();
@@ -209,6 +218,7 @@ mod tests {
         assert!(again.force);
         assert!(again.coolant_sensor);
         assert_eq!(again.config().coolant_failsafe, Some(55.0));
+        assert!(again.mouse);
     }
 
     #[test]

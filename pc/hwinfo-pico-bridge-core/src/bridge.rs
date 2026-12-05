@@ -6,6 +6,7 @@
 use crate::control::Control;
 use crate::coolant;
 use crate::frames::{Bound, Frames};
+use crate::mouse::{self, Mouse};
 use crate::serial;
 use hwinfo::{Reading, ReadingKind, SharedMem};
 use std::time::{Duration, Instant};
@@ -109,6 +110,9 @@ pub struct Config {
     /// What to publish when that reading is lost. `None` leaves the last one
     /// standing instead.
     pub coolant_failsafe: Option<f64>,
+    /// Read a supported mouse's DPI and battery level, for the display's
+    /// bottom row. See `mouse`.
+    pub mouse: bool,
 }
 
 #[derive(Default, Clone)]
@@ -120,6 +124,9 @@ pub struct Status {
     pub gpu_power: Option<f64>,
     /// Frame metrics for whatever is rendering, or `None` when nothing is.
     pub frames: Option<Frames>,
+    /// What the mouse says about itself, or `None` when it is not being
+    /// asked, or is not answering.
+    pub mouse: Option<mouse::Reading>,
     pub port: Option<String>,
     pub hwinfo_ok: bool,
     pub connected: bool,
@@ -147,8 +154,10 @@ impl Status {
     pub fn line(&self) -> String {
         let frames = self.frames.as_ref();
         let of = |pick: fn(&Frames) -> Option<f64>| frames.and_then(pick);
+        let mouse = self.mouse.as_ref();
+        let count = |value: Option<u32>| value.map_or_else(|| "-".to_string(), |v| v.to_string());
         format!(
-            "T,{},{},{},{},{},{},{},{},{},{}",
+            "T,{},{},{},{},{},{},{},{},{},{},{},{},{}",
             fmt_temp(self.cpu),
             fmt_temp(self.gpu),
             fmt_rpm(self.pump),
@@ -159,6 +168,13 @@ impl Status {
             fmt_fps(of(|f| f.fps_high)),
             fmt_ms(of(|f| f.frame_ms)),
             frames.map_or(Bound::Neither, |f| f.bound).code(),
+            count(mouse.and_then(|m| m.dpi)),
+            count(mouse.and_then(|m| m.battery).map(u32::from)),
+            if mouse.is_some_and(|m| m.charging) {
+                "C"
+            } else {
+                "-"
+            },
         )
     }
 }
@@ -545,6 +561,17 @@ pub fn run(config: &Config, sink: &dyn Sink, control: &Control) -> Result<(), St
         _ => None,
     };
 
+    // Opt-in, because it means talking a vendor's protocol to a HID device.
+    // Only ever to ask: see the rules at the top of `mouse`.
+    let mut mouse = match config.mouse.then(Mouse::new) {
+        Some(Ok(mouse)) => Some(mouse),
+        Some(Err(err)) => {
+            sink.error(&err);
+            None
+        }
+        None => None,
+    };
+
     let mut port: Option<serial::Port> = None;
     let mut port_error_shown = false;
 
@@ -724,6 +751,14 @@ pub fn run(config: &Config, sink: &dyn Sink, control: &Control) -> Result<(), St
                 sink.log(&format!("frame metrics from {process}"));
             }
             rendering = now_rendering;
+        }
+
+        if let Some(mouse) = &mut mouse {
+            let (reading, note) = mouse.poll(Instant::now());
+            status.mouse = reading;
+            if let Some(note) = note {
+                sink.log(&note);
+            }
         }
 
         let line = format!("{}\n", status.line());

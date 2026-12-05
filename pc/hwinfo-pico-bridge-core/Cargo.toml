@@ -51,3 +51,7 @@ include_dir = { version = "0.7", features = ["glob"] }
 windows-sys = { version = "0.61", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
+# HID feature reports, for asking a mouse its DPI and battery level over its
+# vendor's own protocol. The native backend is plain Rust over `windows-sys`,
+# so this brings no C library to build.
+hidapi = { version = "2.6", default-features = false, features = ["windows-native"] }

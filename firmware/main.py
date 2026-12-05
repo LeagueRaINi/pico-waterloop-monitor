@@ -1011,7 +1011,7 @@ NO_VALUE_5 = "   --"
 
 def _pc_row(label, y, label_color, value_text, value_color, value_unit=None,
             watt_text=None, watt_color=None,
-            value_x=PC_COL_VALUE, unit_x=PC_COL_VALUE_UNIT, unit_color=None):
+            value_x=PC_COL_VALUE, unit_x=PC_COL_VALUE_UNIT):
     # The CPU and GPU labels carry the series colour - that is what identifies
     # the traces on the graphs below, so neither graph needs a legend.
     _buf_text(pc_buf, font_med, label, 0, y, label_color, BG,
@@ -1019,12 +1019,9 @@ def _pc_row(label, y, label_color, value_text, value_color, value_unit=None,
     _buf_text(pc_buf, font_med, value_text, value_x, y, value_color, BG,
               PC_BUF_W, PC_BUF_H)
     if value_unit is not None:
-        # The unit normally belongs to its value and is drawn in the same
-        # colour; the frame-rate row is the one that colours it separately,
-        # because there it is naming a part rather than a unit.
+        # The unit belongs to its value, so it is drawn in the same colour.
         _buf_text(pc_buf, font_small, value_unit, unit_x, y + PC_UNIT_DY,
-                  value_color if unit_color is None else unit_color,
-                  BG, PC_BUF_W, PC_BUF_H)
+                  value_color, BG, PC_BUF_W, PC_BUF_H)
     if watt_text is not None:
         _buf_text(pc_buf, font_med, watt_text, PC_COL_WATTS, y, watt_color, BG,
                   PC_BUF_W, PC_BUF_H)
@@ -1051,25 +1048,33 @@ def _draw_pump_row(y, live):
 
 def _draw_fps_row(y, live):
     """
-    The frame rate, with the unit slot spent on what is limiting it.
+    The frame rate, coloured and captioned by what is limiting it.
 
     The label on the left already says these are frames per second, so a "FPS"
-    on the right was repeating itself. It says "CPU" or "GPU" instead, in that
-    part's own colour - the same colour its trace carries on the graphs below,
-    so it needs no legend either - and falls back to "FPS" when neither side
-    is saturated, which is what a frame cap or vsync looks like and is not a
-    bottleneck worth naming.
+    on the right was repeating itself. It says "CPU" or "GPU" instead, and the
+    number takes that part's own colour along with it - the same colour its
+    label and its trace carry everywhere else on the display. The number is
+    what reads from across the room; the small caption is what says the colour
+    is naming a part here, rather than a temperature running hot, which is
+    what a warm number means on the rows above.
+
+    With neither side saturated - which is what a frame cap or vsync looks
+    like, and is not a bottleneck worth naming - the number stays plain and
+    the caption falls back to "FPS".
     """
     fps = _int_or_none(pc_fps) if live else None
-    if fps is not None and pc_bound is not None:
-        unit = "CPU" if pc_bound == "C" else "GPU"
-        unit_color = CPU_COL if pc_bound == "C" else GPU_COL
+    if fps is None:
+        _pc_row("FPS", y, STALE, NO_VALUE_4, STALE, "FPS",
+                value_x=PC_COL_PUMP, unit_x=PC_COL_PUMP_UNIT)
+        return
+    if pc_bound == "C":
+        unit, color = "CPU", CPU_COL
+    elif pc_bound == "G":
+        unit, color = "GPU", GPU_COL
     else:
-        unit, unit_color = "FPS", None
-    _pc_row("FPS", y, FPS_COL if fps is not None else STALE,
-            NO_VALUE_4 if fps is None else "{:4d}".format(fps),
-            STALE if fps is None else TEXT_BRIGHT, unit,
-            value_x=PC_COL_PUMP, unit_x=PC_COL_PUMP_UNIT, unit_color=unit_color)
+        unit, color = "FPS", TEXT_BRIGHT
+    _pc_row("FPS", y, FPS_COL, "{:4d}".format(fps), color, unit,
+            value_x=PC_COL_PUMP, unit_x=PC_COL_PUMP_UNIT)
 
 
 def _draw_fps_range_row(y, live):

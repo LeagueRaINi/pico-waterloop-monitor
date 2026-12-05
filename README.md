@@ -56,8 +56,8 @@ time](docs/row-modes.png)
 
 | | |
 | --- | --- |
-| **PUMP** | Pump RPM, red below 300. The default, and the one the loop itself cares about |
-| **FPS** | Current frame rate. The unit slot names what is limiting it — `CPU` or `GPU`, in that part's own colour, falling back to `FPS` when neither is saturated |
+| **PUMP** | Pump RPM, red below 300. The one the loop itself cares about |
+| **FPS** | Current frame rate, in the colour of whatever is limiting it, with the unit slot naming that part — `CPU` or `GPU`. Plain, and captioned `FPS`, when neither is saturated |
 | *(unlabelled)* | 1% low, current and 99th percentile. Warm / bright / dim, left to right, low to high — three full-size numbers is the whole row, which is why this one has no caption |
 | **FRAME** | Frame time in milliseconds |
 
